@@ -1,0 +1,16 @@
+{
+  "id": "sit.campus-map",
+  "name": "SIT校园地图",
+  "desc": "像素风的上海应用技术大学校园地图，找楼、找路、看周边；由 SITMC 社区维护",
+  "author": "SITMC 社区",
+  "category": "生活",
+  "icon": "line:map",
+  "type": "web",
+  "version": "1.0.0",
+  "url": "https://www.sitmc.club/pixelsit/",
+  "permissions": [
+    "network"
+  ],
+  "minAppVersion": "1.35.0",
+  "homepage": "https://www.sitmc.club/pixelsit/"
+}
