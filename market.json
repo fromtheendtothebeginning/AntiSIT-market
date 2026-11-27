@@ -105,18 +105,19 @@
     {
       "id": "sit.portal",
       "name": "SIT融合门户",
-      "desc": "学校融合门户（服务大厅）：办证、办事、查信息一网通办；需连校内网或校园 VPN",
+      "desc": "学校融合门户（服务大厅）：办证、办事、查信息一网通办；需连校内网或校园 VPN（服务器模式下 App 会自动走校园隧道）",
       "author": "AntiSIT",
       "category": "学习",
       "icon": "line:school",
       "type": "web",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "url": "https://portal.sit.edu.cn/",
       "homepage": "https://portal.sit.edu.cn/",
       "permissions": [
-        "network"
+        "network",
+        "campus_net"
       ],
-      "minAppVersion": "1.35.0"
+      "minAppVersion": "1.48.1"
     }
   ]
 }
