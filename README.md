@@ -44,6 +44,8 @@ App 内置公钥，**验签通过才认目录**，每个 zip 还要对得上目�
 | [`sit.campus-map`](ext/sit.campus-map) | **SIT校园地图**：像素风校园地图（找楼 / 找路 / 周边），web 型条目直接打开站点 | [sitmc.club](https://www.sitmc.club/pixelsit/) · 第三方站点 |
 | [`sit.portal`](ext/sit.portal) | **SIT融合门户**：学校融合门户 / 服务大厅，一网通办；**需要校内网或校园 VPN**（服务器模式下 App 自动走校园隧道） | [portal.sit.edu.cn](https://portal.sit.edu.cn/) · 学校站点 |
 | [`sit.couple-timetable`](ext/sit.couple-timetable) | **情侣课表**：两台手机在同一 Wi-Fi / 热点下直连，6 位码或二维码配对，互看课表、算共同空闲；**不经过服务器** | 原创 |
+| [`sit.zhongjialian`](ext/sit.zhongjialian) | **众家联智能**：洗衣 / 净水等设备的小程序快捷入口；微信 Short Link 只能在微信内打开，拓展负责复制并拉起微信 | 第三方小程序 · 快捷入口 |
+| [`sit.shangfang`](ext/sit.shangfang) | **上房校管家**：校园物业 / 住宿等的小程序快捷入口；微信 Short Link 只能在微信内打开，拓展负责复制并拉起微信 | 第三方小程序 · 快捷入口 |
 
 两个游戏条目都是**改编版**：`ext/<id>/NOTICE.md` 写清了上游仓库、锁定的 commit 与改了哪几处
 （换掉 `localStorage`、去外链字体、手机版式、中文文案等），`LICENSE` 随包一起打进 zip

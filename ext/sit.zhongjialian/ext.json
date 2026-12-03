@@ -1,0 +1,16 @@
+{
+  "id": "sit.zhongjialian",
+  "name": "众家联智能",
+  "desc": "微信小程序快捷入口：复制小程序码并拉起微信，粘贴到聊天即可进入",
+  "author": "AntiSIT",
+  "category": "生活",
+  "icon": "line:wallet",
+  "type": "bundle",
+  "runtime": "cordis",
+  "version": "1.0.0",
+  "main": "main.js",
+  "style": "style.css",
+  "permissions": ["clipboard", "open"],
+  "minAppVersion": "1.48.3-dev.2",
+  "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market"
+}
