@@ -311,6 +311,9 @@ function baseWeek() {
     const w = Math.floor(dayDiff(today, start) / 7) + 1;
     const total = weekCount();
     if (w >= 1 && (!total || w <= total)) return w;
+    // 假期里今天可能落在学期外：显示最近的边界周，而不是跳回第 1 周。
+    if (total && w > total) return total;
+    if (w < 1) return 1;
   }
   const declared = Number(sem.week);
   return isFinite(declared) && declared > 0 ? Math.floor(declared) : 1;
@@ -1129,6 +1132,9 @@ function buildExamStrip(blocks) {
     return a.date.localeCompare(b.date) || minutesOf(a.start) - minutesOf(b.start);
   });
   const shown = out.slice(0, 6);
+  const countText = out.length > shown.length
+    ? '最近 ' + shown.length + ' 场 · 共 ' + out.length + ' 场'
+    : '双方共 ' + out.length + ' 场';
   const items = shown.map(function (exam) {
     const idx = blocks.push({ type: 'event', event: {
       name: exam.name,
@@ -1158,7 +1164,7 @@ function buildExamStrip(blocks) {
   return '<section class="au-card ct-exam-card">' +
     '<div class="ct-free-head">' +
       '<div class="au-card-title">近期考试</div>' +
-      '<span class="ct-free-sub">双方共 ' + out.length + ' 场</span>' +
+      '<span class="ct-free-sub">' + esc(countText) + '</span>' +
     '</div>' +
     '<div class="ct-exam-list">' + items + '</div>' +
     '</section>';
