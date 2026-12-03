@@ -140,46 +140,6 @@
         "campus_net"
       ],
       "minAppVersion": "1.48.1"
-    },
-    {
-      "id": "sit.shangfang",
-      "name": "上房校管家",
-      "desc": "微信小程序快捷入口：复制小程序码并拉起微信，粘贴到聊天即可进入",
-      "author": "AntiSIT",
-      "category": "工具",
-      "icon": "line:school",
-      "type": "bundle",
-      "runtime": "cordis",
-      "version": "1.0.1",
-      "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.shangfang/1.0.1.zip",
-      "sha256": "a292f330b8a6840d663a836fcc5ec81ef59d4eac3dae2bc1a900bcf4128066aa",
-      "size": 2131,
-      "permissions": [
-        "clipboard",
-        "open"
-      ],
-      "minAppVersion": "1.48.2"
-    },
-    {
-      "id": "sit.zhongjialian",
-      "name": "众家联智能",
-      "desc": "微信小程序快捷入口：复制小程序码并拉起微信，粘贴到聊天即可进入",
-      "author": "AntiSIT",
-      "category": "生活",
-      "icon": "line:wallet",
-      "type": "bundle",
-      "runtime": "cordis",
-      "version": "1.0.1",
-      "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.zhongjialian/1.0.1.zip",
-      "sha256": "ba24583c3e838fc696aceadb85ff33ec4ee42ed13aec9a1e5e66978587ecaec5",
-      "size": 2139,
-      "permissions": [
-        "clipboard",
-        "open"
-      ],
-      "minAppVersion": "1.48.2"
     }
   ]
 }
