@@ -1,9 +1,12 @@
-/* 「情侣课表」：内置 Cordis 拓展的样式。
+/* 「情侣课表」：市场条目 sit.couple-timetable 的样式。
    颜色、圆角、阴影全部走宿主注入的 --antisit-*，组件类沿用 AntiUI（au-*），
-   深浅色 / 玻璃主题切换由宿主改变量完成，这里不写死任何一端的底色。 */
+   深浅色 / 玻璃主题切换由宿主改变量完成，这里不写死任何一端的底色。
+
+   课表网格与 App 原生课表同一套几何：左节次轴（节次号 + 上课时间）、
+   上午 / 下午 / 晚上色带、11:55 午休线、课名哈希配色；文字大小固定，
+   卡片放不下时由 main.js 按真实高度少放几行（与原生 measureTextHeight 同理）。 */
 
 :root {
-  --ct-rowh: 44px;
   --ct-mine: var(--antisit-accent, #4f6ef7);
   --ct-mine-soft: var(--antisit-accent-soft, rgba(79, 110, 247, .11));
   --ct-ta: var(--antisit-gold, #b98900);
@@ -14,13 +17,22 @@
   --ct-border: var(--antisit-border, #e5e5e9);
   --ct-border-strong: var(--antisit-border-strong, var(--ct-border));
   --ct-card-solid: var(--antisit-card-solid, var(--antisit-card, #ffffff));
+  --ct-stripe: var(--antisit-stripe, rgba(128, 128, 140, .08));
   --ct-danger: var(--antisit-danger, #d33a3a);
+  --ct-danger-soft: var(--antisit-danger-soft, rgba(211, 58, 58, .12));
+  --ct-accent-strong: var(--antisit-accent-strong, var(--ct-mine-soft));
   --ct-radius: var(--antisit-radius-card, 16px);
   --ct-radius-sm: var(--antisit-radius-control, 12px);
   --ct-ease: cubic-bezier(.2, 0, 0, 1);
+  --ct-axis-w: 30px;
 }
 
 * { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 
 .ct-page [hidden] { display: none !important; }
 
@@ -115,13 +127,6 @@
   padding: 22px 12px;
 }
 
-.ct-empty {
-  padding: 22px 10px 24px;
-}
-
-.ct-empty .au-empty-title { font-size: 13.5px; }
-.ct-empty .au-empty-desc { font-size: 12px; }
-
 /* ---------- 未配对：介绍卡 ---------- */
 
 .ct-hero {
@@ -155,9 +160,7 @@
 
 /* ---------- 未配对：配对码卡 ---------- */
 
-.ct-invite {
-  padding: 16px;
-}
+.ct-invite { padding: 16px; }
 
 .ct-invite-head {
   display: flex;
@@ -301,10 +304,7 @@
   font-weight: 700;
 }
 
-.ct-partner-main {
-  flex: 1 1 140px;
-  min-width: 0;
-}
+.ct-partner-main { flex: 1 1 140px; min-width: 0; }
 
 .ct-partner-title {
   font-size: 14px;
@@ -340,9 +340,7 @@
 
 /* ---------- 已配对：周切换 ---------- */
 
-.ct-week-card {
-  padding: 12px 12px 10px;
-}
+.ct-week-card { padding: 10px 12px 12px; }
 
 .ct-weekbar {
   display: flex;
@@ -352,14 +350,14 @@
 
 .ct-week-step {
   flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
   border: 1px solid var(--ct-border);
   border-radius: 10px;
   background: transparent;
   color: var(--ct-secondary);
-  padding: 6px 8px;
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.2;
+  font-size: 20px;
+  line-height: 1;
   cursor: pointer;
   transition: background .14s var(--ct-ease), opacity .14s var(--ct-ease);
 }
@@ -374,8 +372,9 @@
 }
 
 .ct-week-title {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 650;
+  line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
 
@@ -383,6 +382,7 @@
   margin-top: 1px;
   color: var(--ct-muted);
   font-size: 10.5px;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -391,22 +391,19 @@
 .ct-week-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
-.ct-week-foot .au-chip {
+.ct-seg-slot { flex: 1 1 auto; min-width: 0; }
+
+.ct-now-chip {
+  flex: 0 0 auto;
   padding: 4px 10px;
   font-size: 11.5px;
 }
 
-.ct-week-hint {
-  color: var(--ct-muted);
-  font-size: 10.5px;
-}
-
-.ct-seg-slot { margin-top: 10px; }
+.ct-week-foot .au-chip { flex: 0 0 auto; }
 
 /* ---------- 已配对：课表 ---------- */
 
@@ -418,8 +415,9 @@
 .ct-board-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 2px 6px 8px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 2px 6px 6px;
   color: var(--ct-muted);
   font-size: 11px;
 }
@@ -428,19 +426,31 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
 
 .ct-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
+  flex: 0 0 auto;
 }
 
 .ct-dot--mine { background: var(--ct-mine); }
 .ct-dot--ta { background: var(--ct-ta); }
+.ct-dot--danger { background: var(--ct-danger); }
+.ct-dot--dashed {
+  background: transparent;
+  border: 1px dashed var(--ct-ta);
+  width: 9px;
+  height: 9px;
+}
 
-.ct-board-count { margin-left: auto; }
+.ct-board-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
 
 .ct-board-note {
   margin: 0 6px 8px;
@@ -449,72 +459,164 @@
   line-height: 1.5;
 }
 
-.ct-grid-scroll {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
+/* 网格：与原生同一套几何。宽度吃满卡片，平板 / 桌面下居中。 */
 .ct-grid {
-  display: grid;
-  grid-template-columns: 34px repeat(7, minmax(0, 1fr));
-  grid-template-rows: 26px repeat(11, var(--ct-rowh));
-  min-width: 0;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
 }
 
-.ct-grid-corner {
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.ct-day-head {
-  grid-row: 1;
+.ct-head {
   display: flex;
+  align-items: stretch;
+  height: 44px;
+}
+
+.ct-head-axis {
+  flex: 0 0 var(--ct-axis-w);
+  width: var(--ct-axis-w);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 4px;
+  font-size: 9px;
+  color: var(--ct-muted);
+}
+
+.ct-head-day {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0 1px;
+  padding: 3px 0;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: var(--ct-muted);
-  font-size: 10.5px;
-  font-weight: 600;
 }
 
-.ct-day-head.is-today { color: var(--ct-mine); }
+.ct-head-day b {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ct-fg);
+}
 
-.ct-time {
-  grid-column: 1;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding-top: 3px;
+.ct-head-day span {
+  font-size: 9.5px;
+  line-height: 1.3;
   color: var(--ct-muted);
-  font-size: 8.5px;
-  line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
 
-.ct-day-col {
-  position: relative;
-  border-left: 1px solid var(--ct-border);
-  background-image: linear-gradient(to bottom, var(--ct-border) 0 1px, transparent 1px);
-  background-size: 100% var(--ct-rowh);
+.ct-head-day.is-today { background: var(--ct-accent-strong); }
+.ct-head-day.is-today b { color: var(--ct-mine); }
+.ct-head-day.is-today span { color: var(--ct-mine); opacity: .8; }
+
+.ct-grid-body { position: relative; }
+
+.ct-axis-label {
+  position: absolute;
+  left: 0;
+  width: var(--ct-axis-w);
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
 }
 
-.ct-day-col.is-today {
+.ct-axis-label b {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--ct-muted);
+}
+
+.ct-axis-label span {
+  font-size: 7.5px;
+  line-height: 1.2;
+  color: var(--ct-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-cols {
+  position: absolute;
+  left: var(--ct-axis-w);
+  right: 0;
+  top: 0;
+  bottom: 0;
+  display: flex;
+}
+
+.ct-col {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  border-left: 1px solid var(--ct-border);
+}
+
+.ct-col.is-today {
   background-color: color-mix(in srgb, var(--ct-mine) 5%, transparent);
 }
 
-/* 课程块：绝对定位在当天的列里，top / height 由内联 calc 按节次算。 */
-.ct-course {
+/* 时段色带：与原生一致，压在竖线和卡片上方，不遮住左侧轴。 */
+.ct-band {
+  position: absolute;
+  left: var(--ct-axis-w);
+  right: 0;
+  height: 20px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ct-stripe);
+  color: var(--ct-muted);
+  font-size: 9px;
+  letter-spacing: 2px;
+  pointer-events: none;
+}
+
+.ct-noon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.ct-noon span {
+  flex: 0 0 var(--ct-axis-w);
+  width: var(--ct-axis-w);
+  text-align: center;
+  font-size: 8px;
+  color: var(--ct-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-noon i {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--ct-border);
+}
+
+/* 课程卡：课名哈希配色（与原生 courseBlockColor 同一组色相）。 */
+.ct-block {
   position: absolute;
   left: 2px;
   right: 2px;
+  z-index: 1;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 1px;
-  padding: 3px 4px 2px;
+  padding: 3px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
+  background: transparent;
   color: var(--ct-fg);
-  font-size: 9.5px;
-  line-height: 1.25;
   text-align: left;
   overflow: hidden;
   cursor: pointer;
@@ -522,52 +624,327 @@
   transition: filter .12s var(--ct-ease);
 }
 
-.ct-course:active { filter: brightness(.96); }
+.ct-block:active { filter: brightness(.96); }
 
-.ct-course--mine {
-  background: color-mix(in srgb, var(--ct-mine) 17%, var(--ct-card-solid));
-  border-color: color-mix(in srgb, var(--ct-mine) 34%, transparent);
+.ct-block--mine {
+  background: hsl(var(--h, 258) 70% 58% / .16);
 }
 
-.ct-course--ta {
-  background: color-mix(in srgb, var(--ct-ta) 20%, var(--ct-card-solid));
-  border-color: color-mix(in srgb, var(--ct-ta) 42%, transparent);
+.dark .ct-block--mine {
+  background: hsl(var(--h, 258) 55% 68% / .30);
 }
 
-/* 合并视图里两门课重叠：左右各占一半，颜色区分是谁的课。 */
-.ct-course--half-left { right: calc(50% + 1px); }
-.ct-course--half-right { left: calc(50% + 1px); }
+.ct-block--ta {
+  background: color-mix(in srgb, var(--ct-ta) 17%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-ta) 30%, transparent);
+}
 
-.ct-course-name {
+/* 单方课表里的「对方空影」：我没有课、TA 有课的位置，用金色虚影区分。
+   底色不透明（与卡底混色）：虚影会压在别的卡片 / 考试上，透明会把下层文字透上来。 */
+.ct-block--ghost.ct-block--ta {
+  background: color-mix(in srgb, var(--ct-ta) 11%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-ta) 46%, transparent);
+  border-style: dashed;
+}
+
+.ct-block--ghost.ct-block--mine {
+  background: color-mix(in srgb, var(--ct-mine) 10%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-mine) 42%, transparent);
+  border-style: dashed;
+}
+
+.ct-block--ghost .ct-b-name {
+  color: color-mix(in srgb, var(--ct-fg) 78%, var(--ct-card-solid));
+}
+
+.ct-block--ghost .ct-b-time,
+.ct-block--ghost .ct-b-place,
+.ct-block--ghost .ct-b-prefix,
+.ct-block--ghost .ct-b-teacher {
+  color: color-mix(in srgb, var(--ct-secondary) 80%, var(--ct-card-solid));
+}
+
+/* 上完的课整体压暗；考试不透明（会压在其他卡片上），改用浅一档底色表示结束。 */
+.ct-block.is-past:not(.ct-event) { opacity: .55; }
+
+/* 卡片里的文字：DOM 顺序 = 时间、课名、楼名、教室号、教师；
+   底部的楼名 / 教室号用 margin-top:auto 贴底，与原生卡片同一种排法。 */
+.ct-b-time {
+  order: 0;
+  font-size: 8.5px;
+  line-height: 1.2;
+  color: var(--ct-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-b-name {
+  order: 1;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ct-fg);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.ct-b-prefix {
+  order: 2;
+  margin-top: auto;
+  font-size: 9.5px;
+  line-height: 1.15;
+  color: var(--ct-secondary);
+  overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-weight: 600;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
-.ct-course-place {
-  display: none;
-  color: color-mix(in srgb, var(--ct-fg) 62%, transparent);
-  font-size: 8px;
+.ct-b-place {
+  order: 3;
+  font-size: 9.5px;
+  line-height: 1.15;
+  color: var(--ct-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-b-teacher {
+  order: 4;
+  font-size: 9px;
   line-height: 1.2;
+  color: var(--ct-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 考试 / 日程：按真实分钟定位。日程走强调色，考试走红色（与原生一致）。 */
+.ct-event {
+  z-index: 3;
+  background: color-mix(in srgb, var(--ct-mine) 12%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-mine) 36%, transparent);
+}
+
+.ct-event .ct-b-name { color: var(--ct-mine); }
+.ct-event .ct-b-time { color: var(--ct-mine); }
+
+.ct-event--exam {
+  background: color-mix(in srgb, var(--ct-danger) 12%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-danger) 38%, transparent);
+}
+
+.ct-event--exam .ct-b-name { color: var(--ct-danger); }
+.ct-event--exam .ct-b-time { color: var(--ct-danger); }
+
+.ct-event--ghost {
+  background: color-mix(in srgb, var(--ct-mine) 8%, var(--ct-card-solid));
+  border-style: dashed;
+}
+
+.ct-event--ghost.ct-event--exam {
+  background: color-mix(in srgb, var(--ct-danger) 8%, var(--ct-card-solid));
+}
+
+/* 「共同」视图里靠一个小圆点标注这条日程是谁的（窄列里写「我 ·」会吃掉整行时间）。 */
+.ct-event--owner-mine .ct-b-time::before,
+.ct-event--owner-ta .ct-b-time::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 3px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.ct-event--owner-mine .ct-b-time::before { background: var(--ct-mine); }
+.ct-event--owner-ta .ct-b-time::before { background: var(--ct-ta); }
+
+.ct-event.is-past {
+  background: color-mix(in srgb, var(--ct-mine) 7%, var(--ct-card-solid));
+}
+
+.ct-event--exam.is-past {
+  background: color-mix(in srgb, var(--ct-danger) 7%, var(--ct-card-solid));
+}
+
+/* 「共同」视图：同一时段双方都有课时，上下分条显示，点每一条看详情。 */
+.ct-cluster {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ct-cluster-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 1px;
+  padding: 2px 3px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ct-fg);
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ct-cluster-head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ct-cluster-row--mine {
+  background: hsl(var(--h, 258) 70% 58% / .20);
+}
+
+.dark .ct-cluster-row--mine {
+  background: hsl(var(--h, 258) 55% 68% / .34);
+}
+
+.ct-cluster-row--ta {
+  background: color-mix(in srgb, var(--ct-ta) 20%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-ta) 26%, transparent);
+}
+
+.ct-cluster-row.is-ghost { opacity: .8; }
+
+.ct-dot-sm {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ct-mine);
+}
+
+.ct-dot-sm--ta { background: var(--ct-ta); }
+
+.ct-cluster-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--ct-fg);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.ct-cluster-place {
+  display: none;
+  max-width: 100%;
+  padding-left: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 9px;
+  line-height: 1.15;
+  color: var(--ct-secondary);
 }
 
-.ct-course--tall .ct-course-place { display: block; }
+/* ---------- 已配对：近期考试 ---------- */
 
-/* 半格只有二十来像素宽，地点放不下就别硬塞；写在 --tall 之后才盖得住。 */
-.ct-course--half-left,
-.ct-course--half-right {
-  padding-left: 2px;
-  padding-right: 2px;
+.ct-exam-card { padding: 14px; }
+
+.ct-exam-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
 }
 
-.ct-course--half-left .ct-course-place,
-.ct-course--half-right .ct-course-place { display: none; }
+.ct-exam-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ct-danger-soft);
+  color: var(--ct-fg);
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ct-exam-item:active { filter: brightness(.97); }
+
+.ct-exam-date {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ct-danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-exam-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ct-exam-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-exam-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ct-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-owner {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.ct-owner--mine {
+  background: var(--ct-mine-soft);
+  color: var(--ct-mine);
+}
+
+.ct-owner--ta {
+  background: var(--ct-ta-soft);
+  color: var(--ct-ta);
+}
 
 /* ---------- 已配对：共同空闲 ---------- */
 
@@ -618,8 +995,6 @@
 /* ---------- 窄屏 ---------- */
 
 @media (max-width: 360px) {
-  :root { --ct-rowh: 42px; }
-
   .ct-body { gap: 10px; }
 
   .ct-hero-title { font-size: 17px; }
@@ -629,6 +1004,7 @@
     margin-left: 50px;
   }
 
-  .ct-week-step { padding: 5px 6px; }
-  .ct-course { font-size: 9px; }
+  .ct-block { padding: 2px; }
+  .ct-b-name { font-size: 10px; }
+  .ct-week-step { width: 30px; height: 30px; }
 }
