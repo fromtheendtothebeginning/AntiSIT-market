@@ -28,6 +28,10 @@ export default {
     }
 
     async function openWeChat() {
+      if (!ctx.app || typeof ctx.app.openExternal !== 'function') {
+        ctx.ui.toast('当前 App 版本不支持拉起微信，请手动打开微信');
+        return;
+      }
       try {
         await ctx.app.openExternal('weixin://');
       } catch (e) {

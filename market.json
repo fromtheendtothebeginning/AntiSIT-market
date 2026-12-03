@@ -150,16 +150,16 @@
       "icon": "line:school",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.shangfang/1.0.0.zip",
-      "sha256": "2a078a5a7d0ba4a384088e28c65494fd041a89b181ea4fe05cdcadbb0ea5de87",
-      "size": 2081,
+      "zip": "dist/sit.shangfang/1.0.1.zip",
+      "sha256": "a292f330b8a6840d663a836fcc5ec81ef59d4eac3dae2bc1a900bcf4128066aa",
+      "size": 2131,
       "permissions": [
         "clipboard",
         "open"
       ],
-      "minAppVersion": "1.48.3-dev.2"
+      "minAppVersion": "1.48.2"
     },
     {
       "id": "sit.zhongjialian",
@@ -170,16 +170,16 @@
       "icon": "line:wallet",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.zhongjialian/1.0.0.zip",
-      "sha256": "41006b028e43635a1f39de7acad46b5a12ce7590c15526f2eb3f315f6d67500a",
-      "size": 2087,
+      "zip": "dist/sit.zhongjialian/1.0.1.zip",
+      "sha256": "ba24583c3e838fc696aceadb85ff33ec4ee42ed13aec9a1e5e66978587ecaec5",
+      "size": 2139,
       "permissions": [
         "clipboard",
         "open"
       ],
-      "minAppVersion": "1.48.3-dev.2"
+      "minAppVersion": "1.48.2"
     }
   ]
 }
