@@ -45,7 +45,7 @@ export default {
       children: [
         AntiUI.card({
           title: '小程序码',
-          desc: '复制后打开微信，粘贴到任意聊天（如文件传输助手）或搜索框，点蓝色链接即可进入。',
+          desc: '复制后打开微信，粘贴到任意聊天（建议文件传输助手），点蓝色链接即可进入。',
           children: [
             code,
             AntiUI.button('复制小程序码', {

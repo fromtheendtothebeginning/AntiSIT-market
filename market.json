@@ -153,8 +153,8 @@
       "version": "1.0.0",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
       "zip": "dist/sit.shangfang/1.0.0.zip",
-      "sha256": "e8a73bc992ae52851d308129dde3b2ef3496b93155f97e8bb011b3e05009a7f9",
-      "size": 2090,
+      "sha256": "2a078a5a7d0ba4a384088e28c65494fd041a89b181ea4fe05cdcadbb0ea5de87",
+      "size": 2081,
       "permissions": [
         "clipboard",
         "open"
@@ -173,8 +173,8 @@
       "version": "1.0.0",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
       "zip": "dist/sit.zhongjialian/1.0.0.zip",
-      "sha256": "7c92bdcd5d787cfab70d223477d3b72b4c14f153261013e511367f52de58f4ec",
-      "size": 2098,
+      "sha256": "41006b028e43635a1f39de7acad46b5a12ce7590c15526f2eb3f315f6d67500a",
+      "size": 2087,
       "permissions": [
         "clipboard",
         "open"
