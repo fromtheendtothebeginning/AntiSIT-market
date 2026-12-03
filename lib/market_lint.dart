@@ -53,11 +53,18 @@ final Map<String, String> _gatedServices = {
   'login': 'login',
   'clipboard': 'clipboard',
   'ai': 'ai',
+  'voice': 'voice',
+  'scan': 'camera',
+  'timetable': 'timetable',
+  'couple': 'couple',
 };
 
-/// 权限对应的通道方法前缀（`notification` → `notify`，其余同名）。
-String _servicePrefix(String permission) =>
-    permission == 'notification' ? 'notify' : permission;
+/// 权限对应的通道方法前缀（`notification` → `notify`，`camera` → `scan`，其余同名）。
+String _servicePrefix(String permission) => switch (permission) {
+  'notification' => 'notify',
+  'camera' => 'scan',
+  _ => permission,
+};
 
 /// 用到了 [service] 服务：`ctx.<service>.` 或裸通道 `antiSIT.call("<前缀>.`)。
 RegExp _serviceRes(String service, String prefix) => RegExp(
@@ -119,6 +126,14 @@ List<String> lintBundle(Map<String, List<int>> files, {required List<String> per
       problems.add('$path：用了 ctx.${entry.key} 服务，但 ext.json 没声明 $perm —— '
           '市场装的拓展调用它会被 App 拒绝（"没有声明「${kPermissionLabels[perm] ?? perm}」权限"），'
           '这块功能在手机上直接不可用，请补上 $perm 权限');
+    }
+
+    // ctx.app 是基础信息（id / name / version），只有跳外部应用才要 open 权限。
+    if (!permissions.contains('open') &&
+        RegExp(r'\bctx\.app\.(?:openExternal|openMiniProgram)\b').hasMatch(text)) {
+      problems.add('$path：用了 ctx.app.openExternal / openMiniProgram，但 ext.json 没声明 open —— '
+          '市场装的拓展调用它会被 App 拒绝（"没有声明「${kPermissionLabels['open']}」权限"）， '
+          '请补上 open 权限');
     }
 
     if (allowNetwork) continue;

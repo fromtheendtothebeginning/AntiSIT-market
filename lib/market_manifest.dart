@@ -16,6 +16,11 @@ library;
 /// * `background` —— 前台服务保活（常驻通知，开启前运行时再确认）
 /// * `files` —— 通过系统文件选择器读写用户选中的文件
 /// * `campus_net` —— 访问校内**明文 http** 站点（实验系统 / 报告系统这类内网地址）
+/// * `voice` —— 语音输入（系统识别器，录音不落盘）
+/// * `camera` —— 调用摄像头扫码（原生扫一扫页）
+/// * `timetable` —— 只读当前学期课表快照
+/// * `couple` —— 情侣课表配对（上传课表快照并与配对的人互读）
+/// * `open` —— 跳转外部应用 / 微信小程序 / 浏览器
 const Set<String> kSensitivePermissions = {
   'storage',
   'network',
@@ -27,6 +32,11 @@ const Set<String> kSensitivePermissions = {
   'login',
   'background',
   'files',
+  'voice',
+  'camera',
+  'timetable',
+  'couple',
+  'open',
 };
 
 /// 基础接口：只跟界面有关（读配色、弹提示、关页面、改自己的卡片），
@@ -288,6 +298,11 @@ const Map<String, String> kPermissionLabels = {
   'login': '打开登录页并读取你声明域名的 Cookie（打开前会再弹一次确认）',
   'background': '在后台保持运行（显示常驻通知，开启前会再弹一次确认）',
   'files': '读取 / 保存你选中的文件（只通过系统文件选择器，不会扫描本机文件）',
+  'voice': '语音输入（点麦克风时录音识别，结果只填进输入框，录音不保存）',
+  'camera': '调用摄像头扫码（打开扫一扫页取景 / 相册识码，码值交给拓展）',
+  'timetable': '读取你的课表（当前学期课程名、时间、地点、老师；不含成绩与学籍）',
+  'couple': '情侣课表配对（把你的课表快照上传到 AntiSIT 服务器，并与配对的人互相读取）',
+  'open': '跳转到其他应用或网页（微信小程序 / 支付宝 / 浏览器等）',
   'theme': '读取 App 配色（只读）',
   'toast': '弹一条 App 风格的提示',
   'close': '关闭自己的页面',
