@@ -43,6 +43,7 @@ App 内置公钥，**验签通过才认目录**，每个 zip 还要对得上目�
 | [`sit.experiment-reminder`](ext/sit.experiment-reminder) | **SIT大物实验提醒**：学院实验平台里未提交的大物实验报告、开始 / 截止时间与倒计时，到点前弹通知；可选后台刷新（走 `campus_net` 校内明文 http + `background` 前台服务） | 原创 · GPL-3.0-only |
 | [`sit.campus-map`](ext/sit.campus-map) | **SIT校园地图**：像素风校园地图（找楼 / 找路 / 周边），web 型条目直接打开站点 | [sitmc.club](https://www.sitmc.club/pixelsit/) · 第三方站点 |
 | [`sit.portal`](ext/sit.portal) | **SIT融合门户**：学校融合门户 / 服务大厅，一网通办；**需要校内网或校园 VPN**（服务器模式下 App 自动走校园隧道） | [portal.sit.edu.cn](https://portal.sit.edu.cn/) · 学校站点 |
+| [`sit.couple-timetable`](ext/sit.couple-timetable) | **情侣课表**：两台手机在同一 Wi-Fi / 热点下直连，6 位码或二维码配对，互看课表、算共同空闲；**不经过服务器** | 原创 |
 
 两个游戏条目都是**改编版**：`ext/<id>/NOTICE.md` 写清了上游仓库、锁定的 commit 与改了哪几处
 （换掉 `localStorage`、去外链字体、手机版式、中文文案等），`LICENSE` 随包一起打进 zip

@@ -1,0 +1,634 @@
+/* 「情侣课表」：内置 Cordis 拓展的样式。
+   颜色、圆角、阴影全部走宿主注入的 --antisit-*，组件类沿用 AntiUI（au-*），
+   深浅色 / 玻璃主题切换由宿主改变量完成，这里不写死任何一端的底色。 */
+
+:root {
+  --ct-rowh: 44px;
+  --ct-mine: var(--antisit-accent, #4f6ef7);
+  --ct-mine-soft: var(--antisit-accent-soft, rgba(79, 110, 247, .11));
+  --ct-ta: var(--antisit-gold, #b98900);
+  --ct-ta-soft: var(--antisit-gold-soft, rgba(185, 137, 0, .14));
+  --ct-fg: var(--antisit-fg, #1b1b1f);
+  --ct-secondary: var(--antisit-text-secondary, #55555e);
+  --ct-muted: var(--antisit-text-muted, #8a8a93);
+  --ct-border: var(--antisit-border, #e5e5e9);
+  --ct-border-strong: var(--antisit-border-strong, var(--ct-border));
+  --ct-card-solid: var(--antisit-card-solid, var(--antisit-card, #ffffff));
+  --ct-danger: var(--antisit-danger, #d33a3a);
+  --ct-radius: var(--antisit-radius-card, 16px);
+  --ct-radius-sm: var(--antisit-radius-control, 12px);
+  --ct-ease: cubic-bezier(.2, 0, 0, 1);
+}
+
+* { box-sizing: border-box; }
+
+.ct-page [hidden] { display: none !important; }
+
+.ct-page {
+  min-height: 100vh;
+  color: var(--ct-fg);
+}
+
+/* 顶栏：AntiUI 自带的实时模糊在滚动 / 转场里掉帧，这里退回近实底。 */
+.ct-bar {
+  background: color-mix(in srgb, var(--antisit-bg, #f7f7f8) 94%, var(--ct-card-solid));
+  border-bottom: 1px solid var(--ct-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.ct-bar-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 2px;
+}
+
+.ct-bar-btn { color: var(--ct-secondary); }
+
+.ct-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  padding-bottom: 28px;
+}
+
+/* ---------- 提示条 ---------- */
+
+.ct-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ct-danger) 26%, transparent);
+  border-radius: var(--ct-radius-sm);
+  background: color-mix(in srgb, var(--ct-danger) 9%, var(--ct-card-solid));
+  color: var(--ct-danger);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.ct-banner-text { flex: 1 1 auto; min-width: 0; }
+
+.ct-banner-btn {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--ct-danger);
+  padding: 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.ct-banner-close {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.2;
+  opacity: .7;
+}
+
+/* ---------- 加载 / 空态 ---------- */
+
+.ct-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 56px 0 40px;
+  color: var(--ct-muted);
+  font-size: 12.5px;
+}
+
+.ct-note {
+  padding: 10px 2px;
+  color: var(--ct-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ct-note--center {
+  text-align: center;
+  padding: 22px 12px;
+}
+
+.ct-empty {
+  padding: 22px 10px 24px;
+}
+
+.ct-empty .au-empty-title { font-size: 13.5px; }
+.ct-empty .au-empty-desc { font-size: 12px; }
+
+/* ---------- 未配对：介绍卡 ---------- */
+
+.ct-hero {
+  overflow: hidden;
+  padding: 18px 16px 16px;
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--ct-ta) 16%, transparent), transparent 60%),
+    linear-gradient(160deg, color-mix(in srgb, var(--ct-mine) 10%, var(--ct-card-solid)), var(--ct-card-solid) 62%);
+}
+
+.ct-hero-title {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  line-height: 1.35;
+}
+
+.ct-hero-desc {
+  margin-top: 6px;
+  color: var(--ct-secondary);
+  font-size: 12.5px;
+  line-height: 1.68;
+}
+
+.ct-hero-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* ---------- 未配对：配对码卡 ---------- */
+
+.ct-invite {
+  padding: 16px;
+}
+
+.ct-invite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ct-link {
+  border: 0;
+  background: transparent;
+  color: var(--ct-mine);
+  padding: 4px 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.ct-link:disabled { opacity: .4; cursor: default; }
+.ct-link:active { opacity: .65; }
+
+.ct-invite-code {
+  margin-top: 6px;
+  padding: 4px 0 2px;
+  text-align: center;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: clamp(32px, 9.5vw, 42px);
+  font-weight: 700;
+  letter-spacing: .16em;
+  padding-left: .16em;
+  color: var(--ct-mine);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ct-invite-timer {
+  text-align: center;
+  color: var(--ct-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-qr {
+  width: 176px;
+  max-width: 58vw;
+  aspect-ratio: 1 / 1;
+  margin: 14px auto 8px;
+  padding: 9px;
+  border: 1px solid var(--ct-border);
+  border-radius: 14px;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.ct-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ct-qr--empty {
+  color: #6b6b72;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  padding: 16px;
+}
+
+.ct-invite-tip {
+  text-align: center;
+  color: var(--ct-muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ct-invite-links {
+  margin-top: 6px;
+  text-align: center;
+}
+
+/* ---------- 未配对：手动输入 ---------- */
+
+.ct-manual { padding: 16px; }
+
+.ct-join {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ct-code-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: .18em;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-code-input::placeholder {
+  letter-spacing: 0;
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.ct-join-btn {
+  flex: 0 0 auto;
+  min-width: 76px;
+  padding: 0 16px;
+}
+
+/* ---------- 已配对：对方信息 ---------- */
+
+.ct-partner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.ct-partner-avatar {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ct-ta-soft);
+  color: var(--ct-ta);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.ct-partner-main {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.ct-partner-title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-partner-sub {
+  margin-top: 2px;
+  color: var(--ct-muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-partner-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ct-partner-actions .au-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  border-radius: 10px;
+}
+
+/* ---------- 已配对：周切换 ---------- */
+
+.ct-week-card {
+  padding: 12px 12px 10px;
+}
+
+.ct-weekbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ct-week-step {
+  flex: 0 0 auto;
+  border: 1px solid var(--ct-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ct-secondary);
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background .14s var(--ct-ease), opacity .14s var(--ct-ease);
+}
+
+.ct-week-step:active { background: var(--ct-mine-soft); }
+.ct-week-step:disabled { opacity: .34; cursor: default; }
+
+.ct-week-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+}
+
+.ct-week-title {
+  font-size: 14.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-week-sub {
+  margin-top: 1px;
+  color: var(--ct-muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-week-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ct-week-foot .au-chip {
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.ct-week-hint {
+  color: var(--ct-muted);
+  font-size: 10.5px;
+}
+
+.ct-seg-slot { margin-top: 10px; }
+
+/* ---------- 已配对：课表 ---------- */
+
+.ct-board-card {
+  padding: 10px 8px 12px;
+  overflow: hidden;
+}
+
+.ct-board-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 6px 8px;
+  color: var(--ct-muted);
+  font-size: 11px;
+}
+
+.ct-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ct-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.ct-dot--mine { background: var(--ct-mine); }
+.ct-dot--ta { background: var(--ct-ta); }
+
+.ct-board-count { margin-left: auto; }
+
+.ct-board-note {
+  margin: 0 6px 8px;
+  color: var(--ct-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ct-grid-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ct-grid {
+  display: grid;
+  grid-template-columns: 34px repeat(7, minmax(0, 1fr));
+  grid-template-rows: 26px repeat(11, var(--ct-rowh));
+  min-width: 0;
+}
+
+.ct-grid-corner {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.ct-day-head {
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ct-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ct-day-head.is-today { color: var(--ct-mine); }
+
+.ct-time {
+  grid-column: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 3px;
+  color: var(--ct-muted);
+  font-size: 8.5px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-day-col {
+  position: relative;
+  border-left: 1px solid var(--ct-border);
+  background-image: linear-gradient(to bottom, var(--ct-border) 0 1px, transparent 1px);
+  background-size: 100% var(--ct-rowh);
+}
+
+.ct-day-col.is-today {
+  background-color: color-mix(in srgb, var(--ct-mine) 5%, transparent);
+}
+
+/* 课程块：绝对定位在当天的列里，top / height 由内联 calc 按节次算。 */
+.ct-course {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--ct-fg);
+  font-size: 9.5px;
+  line-height: 1.25;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: filter .12s var(--ct-ease);
+}
+
+.ct-course:active { filter: brightness(.96); }
+
+.ct-course--mine {
+  background: color-mix(in srgb, var(--ct-mine) 17%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-mine) 34%, transparent);
+}
+
+.ct-course--ta {
+  background: color-mix(in srgb, var(--ct-ta) 20%, var(--ct-card-solid));
+  border-color: color-mix(in srgb, var(--ct-ta) 42%, transparent);
+}
+
+/* 合并视图里两门课重叠：左右各占一半，颜色区分是谁的课。 */
+.ct-course--half-left { right: calc(50% + 1px); }
+.ct-course--half-right { left: calc(50% + 1px); }
+
+.ct-course-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.ct-course-place {
+  display: none;
+  color: color-mix(in srgb, var(--ct-fg) 62%, transparent);
+  font-size: 8px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-course--tall .ct-course-place { display: block; }
+
+/* 半格只有二十来像素宽，地点放不下就别硬塞；写在 --tall 之后才盖得住。 */
+.ct-course--half-left,
+.ct-course--half-right {
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+.ct-course--half-left .ct-course-place,
+.ct-course--half-right .ct-course-place { display: none; }
+
+/* ---------- 已配对：共同空闲 ---------- */
+
+.ct-free-card { padding: 14px; }
+
+.ct-free-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ct-free-sub {
+  color: var(--ct-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-free-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.ct-free-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ct-mine) 7%, transparent);
+}
+
+.ct-free-day {
+  flex: 0 0 auto;
+  color: var(--ct-mine);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ct-free-time {
+  color: var(--ct-fg);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 窄屏 ---------- */
+
+@media (max-width: 360px) {
+  :root { --ct-rowh: 42px; }
+
+  .ct-body { gap: 10px; }
+
+  .ct-hero-title { font-size: 17px; }
+
+  .ct-partner-actions {
+    width: 100%;
+    margin-left: 50px;
+  }
+
+  .ct-week-step { padding: 5px 6px; }
+  .ct-course { font-size: 9px; }
+}

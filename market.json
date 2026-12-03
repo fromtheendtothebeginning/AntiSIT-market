@@ -19,6 +19,28 @@
       "minAppVersion": "1.35.0"
     },
     {
+      "id": "sit.couple-timetable",
+      "name": "情侣课表",
+      "desc": "两台手机在同一 Wi-Fi / 热点下直连，配对后互看课表、找出共同空闲；不经过服务器",
+      "author": "AntiSIT",
+      "category": "工具",
+      "icon": "line:favorite",
+      "type": "bundle",
+      "runtime": "cordis",
+      "version": "1.0.0",
+      "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
+      "zip": "dist/sit.couple-timetable/1.0.0.zip",
+      "sha256": "fcd6eca1983f71373ff56fa97136e1ce9ed328343072e532ac7ced06e7e9a196",
+      "size": 16465,
+      "permissions": [
+        "storage",
+        "timetable",
+        "camera",
+        "couple"
+      ],
+      "minAppVersion": "1.48.3-dev.2"
+    },
+    {
       "id": "sit.deadline-reminder",
       "name": "学习通截止提醒",
       "desc": "作业与考试截止时间一屏罗列，到点前推送提醒",

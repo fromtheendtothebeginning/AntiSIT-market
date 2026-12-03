@@ -1,0 +1,16 @@
+{
+  "id": "sit.couple-timetable",
+  "name": "情侣课表",
+  "desc": "两台手机在同一 Wi-Fi / 热点下直连，配对后互看课表、找出共同空闲；不经过服务器",
+  "author": "AntiSIT",
+  "category": "工具",
+  "icon": "line:favorite",
+  "type": "bundle",
+  "runtime": "cordis",
+  "version": "1.0.0",
+  "main": "main.js",
+  "style": "style.css",
+  "permissions": ["storage", "timetable", "camera", "couple"],
+  "minAppVersion": "1.48.3-dev.2",
+  "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market"
+}

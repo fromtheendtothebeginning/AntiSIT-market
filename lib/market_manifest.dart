@@ -103,6 +103,10 @@ const int kMaxZipBytes = 2 * 1024 * 1024;
 
 final RegExp _idRe = RegExp(r'^[a-z0-9][a-z0-9._-]*$');
 final RegExp _versionRe = RegExp(r'^\d+\.\d+\.\d+$');
+// minAppVersion 允许带预发布段（如 1.48.3-dev.2），App 侧 compareVersions 支持。
+final RegExp _minAppVersionRe = RegExp(
+  r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$',
+);
 
 /// 一条拓展的清单。
 class ExtManifest {
@@ -234,8 +238,10 @@ class ExtManifest {
     }
 
     final minAppVersion = str('minAppVersion');
-    if (minAppVersion.isNotEmpty && !_versionRe.hasMatch(minAppVersion)) {
-      throw FormatException('minAppVersion 要写成 x.y.z，现在是「$minAppVersion」');
+    if (minAppVersion.isNotEmpty && !_minAppVersionRe.hasMatch(minAppVersion)) {
+      throw FormatException(
+        'minAppVersion 要写成 x.y.z 或 x.y.z-dev.N，现在是「$minAppVersion」',
+      );
     }
 
     final rawPerms = raw['permissions'] ?? const [];
@@ -301,7 +307,7 @@ const Map<String, String> kPermissionLabels = {
   'voice': '语音输入（点麦克风时录音识别，结果只填进输入框，录音不保存）',
   'camera': '调用摄像头扫码（打开扫一扫页取景 / 相册识码，码值交给拓展）',
   'timetable': '读取你的课表（当前学期课程名、时间、地点、老师；不含成绩与学籍）',
-  'couple': '情侣课表配对（把你的课表快照上传到 AntiSIT 服务器，并与配对的人互相读取）',
+  'couple': '情侣课表配对（在同一 Wi-Fi / 热点下把课表直接传给对方，不经过服务器）',
   'open': '跳转到其他应用或网页（微信小程序 / 支付宝 / 浏览器等）',
   'theme': '读取 App 配色（只读）',
   'toast': '弹一条 App 风格的提示',
