@@ -8,6 +8,10 @@
 
 const STORE_KEY = 'items.v1';
 const CX_OFFSETS_KEY = 'chaoxing.offsets';
+const CX_COURSES_KEY = 'chaoxing.courses';
+const CX_COURSE_MODE_KEY = 'chaoxing.courseMode';
+const CX_COURSE_SEL_KEY = 'chaoxing.courseSel';
+const COURSE_MODES = ['all', 'white', 'black'];
 const DEFAULT_OFFSETS = [1440, 180];
 const OFFSET_CHOICES = [
   { m: 10080, label: '提前 1 周' },
@@ -42,6 +46,9 @@ let chaoxing = {
   popup: false,
   offsets: [1440, 180],
   signedOut: false,
+  courses: [],
+  courseMode: 'all',
+  courseSel: [],
 };
 
 export default {
@@ -177,6 +184,11 @@ const CX_COOKIE_URLS = [
 ];
 
 function onSchoolClick(event) {
+  const bulk = event.target.closest('[data-course-bulk]')?.getAttribute('data-course-bulk');
+  if (bulk) {
+    selectAllCourses(bulk === 'all');
+    return;
+  }
   const action = event.target.closest('[data-school]')?.getAttribute('data-school');
   if (!action) return;
   if (action === 'login') loginChaoxing();
@@ -189,23 +201,47 @@ function onSchoolClick(event) {
 
 async function onSchoolChange(event) {
   const raw = event.target.getAttribute && event.target.getAttribute('data-school-offset');
-  if (raw == null) return;
-  const minutes = Number(raw);
-  if (!Number.isFinite(minutes) || minutes <= 0) return;
-  const set = new Set(chaoxing.offsets);
-  if (event.target.checked) set.add(minutes);
-  else set.delete(minutes);
-  chaoxing.offsets = [...set].sort((a, b) => b - a);
-  await ctx.storage.set(CX_OFFSETS_KEY, chaoxing.offsets);
-  // 用户改默认值就是想统一改：已同步进来的未完成条目一起换
-  for (const item of items) {
-    if (item.source === 'chaoxing' && !item.done) item.offsets = [...chaoxing.offsets];
+  if (raw != null) {
+    const minutes = Number(raw);
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
+    const set = new Set(chaoxing.offsets);
+    if (event.target.checked) set.add(minutes);
+    else set.delete(minutes);
+    chaoxing.offsets = [...set].sort((a, b) => b - a);
+    await ctx.storage.set(CX_OFFSETS_KEY, chaoxing.offsets);
+    // 用户改默认值就是想统一改：已同步进来的未完成条目一起换
+    for (const item of items) {
+      if (item.source === 'chaoxing' && !item.done) item.offsets = [...chaoxing.offsets];
+    }
+    await persist();
+    await syncNotifications();
+    ctx.ui.toast(chaoxing.offsets.length
+      ? '学习通默认提醒：' + chaoxing.offsets.map(offsetLabel).join(' / ')
+      : '已关闭学习通同步条目的提醒');
+    return;
   }
-  await persist();
-  await syncNotifications();
-  ctx.ui.toast(chaoxing.offsets.length
-    ? '学习通默认提醒：' + chaoxing.offsets.map(offsetLabel).join(' / ')
-    : '已关闭学习通同步条目的提醒');
+
+  const mode = event.target.getAttribute && event.target.getAttribute('data-course-mode');
+  if (mode != null) {
+    chaoxing.courseMode = COURSE_MODES.includes(mode) ? mode : 'all';
+    await saveCourseScope();
+    renderSchool();
+    ctx.ui.toast(chaoxing.courseMode === 'all'
+      ? '同步范围：全部课程'
+      : chaoxing.courseMode === 'white'
+        ? '同步范围：只看所选课程'
+        : '同步范围：排除所选课程');
+    return;
+  }
+
+  const key = event.target.getAttribute && event.target.getAttribute('data-course-key');
+  if (key == null) return;
+  const picked = new Set(chaoxing.courseSel);
+  if (event.target.checked) picked.add(key);
+  else picked.delete(key);
+  chaoxing.courseSel = [...picked];
+  await saveCourseScope();
+  refreshCourseHint();
 }
 
 async function loadSchoolState() {
@@ -219,9 +255,70 @@ async function loadSchoolState() {
       const list = stored.map(Number).filter((n) => Number.isFinite(n) && n > 0);
       if (list.length) chaoxing.offsets = list;
     }
+    chaoxing.courses = normalizeCourses(await ctx.storage.get(CX_COURSES_KEY));
+    const mode = await ctx.storage.get(CX_COURSE_MODE_KEY);
+    chaoxing.courseMode = COURSE_MODES.includes(mode) ? mode : 'all';
+    const sel = await ctx.storage.get(CX_COURSE_SEL_KEY);
+    chaoxing.courseSel = Array.isArray(sel)
+      ? [...new Set(sel.map(String).filter(Boolean))]
+      : [];
   } catch (_) {
     chaoxing.hasCookie = false;
   }
+}
+
+/** 课程 key：一次选课 = 课程 id + 班级 id；cpi 会随发布变化，不参与比对。 */
+function courseKey(course) {
+  return String(course && course.id || '') + ':' + String(course && course.classId || '');
+}
+
+function normalizeCourses(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const course of raw) {
+    if (!course) continue;
+    const id = String(course.id || '');
+    const classId = String(course.classId || '');
+    if (!id || !classId) continue;
+    const item = {
+      id,
+      classId,
+      cpi: String(course.cpi || ''),
+      name: String(course.name || '未知课程'),
+    };
+    const key = courseKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+/** 按黑白名单分出「本轮要查的课程」与「本轮跳过的课程」。 */
+function selectCourses(courses, mode, sel) {
+  const list = Array.isArray(courses) ? courses : [];
+  if (mode !== 'white' && mode !== 'black') return { chosen: list.slice(), skipped: [] };
+  const picked = new Set((Array.isArray(sel) ? sel : []).map(String));
+  const chosen = [];
+  const skipped = [];
+  for (const course of list) {
+    const hit = picked.has(courseKey(course));
+    if (mode === 'white' ? hit : !hit) chosen.push(course);
+    else skipped.push(course);
+  }
+  return { chosen, skipped };
+}
+
+async function saveCourseScope() {
+  await ctx.storage.set(CX_COURSES_KEY, chaoxing.courses.map((course) => ({
+    id: course.id,
+    classId: course.classId,
+    cpi: course.cpi,
+    name: course.name,
+  })));
+  await ctx.storage.set(CX_COURSE_MODE_KEY, chaoxing.courseMode);
+  await ctx.storage.set(CX_COURSE_SEL_KEY, [...chaoxing.courseSel]);
 }
 
 async function loadPopupState() {
@@ -321,6 +418,7 @@ function renderSchool() {
         </div>
         <p class="dl-hint">同步进来的作业 / 考试按这里排提醒；改一次会同时更新已有的未完成条目。</p>
       </div>
+      ${courseScopeHtml()}
       <div class="dl-school-bg">
         <button class="dl-link" type="button" data-school="background">${chaoxing.background ? '关闭后台刷新' : '开启后台刷新'}</button>
         <span class="dl-hint">保持本页打开并退到后台，每 30 分钟同步；会显示常驻通知。</span>
@@ -328,6 +426,90 @@ function renderSchool() {
   }
   schoolEl.innerHTML = body
     + (chaoxing.error ? `<p class="dl-warn-text">${esc(chaoxing.error)}</p>` : '');
+}
+
+function courseScopeHtml() {
+  const modes = [
+    ['all', '全部'],
+    ['white', '只看所选'],
+    ['black', '排除所选'],
+  ];
+  const chips = modes.map((item) => '<label class="dl-chip">'
+    + '<input type="radio" name="dl-course-mode" data-course-mode="' + item[0] + '"'
+    + (chaoxing.courseMode === item[0] ? ' checked' : '') + '>'
+    + '<span>' + item[1] + '</span>'
+    + '</label>').join('');
+  let html = '<div class="dl-school-courses">'
+    + '<div class="dl-school-courses-head">'
+    + '<span class="dl-school-offset-title">同步课程</span>'
+    + '<div class="dl-modes">' + chips + '</div>'
+    + '</div>';
+
+  if (chaoxing.courseMode !== 'all') {
+    if (!chaoxing.courses.length) {
+      html += '<p class="dl-hint">同步一次学习通后，这里会列出课程。</p>';
+    } else {
+      const picked = new Set(chaoxing.courseSel);
+      const rows = chaoxing.courses.map((course) => {
+        const key = courseKey(course);
+        return '<label class="dl-course-row">'
+          + '<input type="checkbox" data-course-key="' + esc(key) + '"'
+          + (picked.has(key) ? ' checked' : '') + '>'
+          + '<span>' + esc(course.name) + '</span>'
+          + '</label>';
+      }).join('');
+      html += '<div class="dl-course-list">' + rows + '</div>'
+        + '<div class="dl-course-foot">'
+        + '<button class="dl-link" type="button" data-course-bulk="all">全选</button>'
+        + '<button class="dl-link" type="button" data-course-bulk="none">全不选</button>'
+        + '<span class="dl-course-count" id="dl-course-count">' + courseCountText() + '</span>'
+        + '</div>';
+    }
+  }
+
+  html += '<p class="dl-hint dl-course-hint' + (courseScopeEmpty() ? ' is-warn' : '')
+    + '" id="dl-course-hint">' + esc(courseHint()) + '</p>'
+    + '</div>';
+  return html;
+}
+
+function courseScopeEmpty() {
+  return chaoxing.courseMode === 'white' && !chaoxing.courseSel.length;
+}
+
+function courseCountText() {
+  const total = chaoxing.courses.length;
+  if (chaoxing.courseMode === 'white') return '已选 ' + chaoxing.courseSel.length + ' / ' + total;
+  if (chaoxing.courseMode === 'black') return '已跳过 ' + chaoxing.courseSel.length + ' / ' + total;
+  return '共 ' + total + ' 门课程';
+}
+
+function courseHint() {
+  if (chaoxing.courseMode === 'white') {
+    return chaoxing.courseSel.length
+      ? '只同步勾选的课程；没勾的课程这次不查，已有条目保留。'
+      : '白名单为空：先勾选要同步的课程，同步才会执行。';
+  }
+  if (chaoxing.courseMode === 'black') return '跳过勾选的课程，其余照常同步。';
+  return '每次同步读取全部课程。';
+}
+
+/** 勾选课程时只就地刷新计数与提示，避免整块重渲染把列表滚动位置带回顶部。 */
+function refreshCourseHint() {
+  if (!schoolEl) return;
+  const count = schoolEl.querySelector('#dl-course-count');
+  if (count) count.textContent = courseCountText();
+  const hint = schoolEl.querySelector('#dl-course-hint');
+  if (hint) {
+    hint.textContent = courseHint();
+    hint.classList.toggle('is-warn', courseScopeEmpty());
+  }
+}
+
+async function selectAllCourses(all) {
+  chaoxing.courseSel = all ? chaoxing.courses.map(courseKey) : [];
+  await saveCourseScope();
+  renderSchool();
 }
 
 function agoText(ms) {
@@ -526,6 +708,11 @@ function stopBackgroundTimer() {
 
 async function syncChaoxing() {
   if (chaoxing.syncing) return;
+  // 还没有课程列表时不能挡：第一轮同步就是去拿列表的，挡了就没法选了。
+  if (chaoxing.courseMode === 'white' && !chaoxing.courseSel.length && chaoxing.courses.length) {
+    ctx.ui.toast('白名单为空：先勾选要同步的课程');
+    return;
+  }
   let cookie = '';
   try {
     cookie = (await ctx.secrets.get(CX_COOKIE_KEY)) || '';
@@ -543,7 +730,7 @@ async function syncChaoxing() {
       chaoxing.step = step;
       renderSchool();
     });
-    mergeSynced(result.items);
+    mergeSynced(result.items, result.skippedIds);
     chaoxing.lastSync = Date.now();
     await ctx.storage.set('chaoxing.lastSync', chaoxing.lastSync);
     if (result.errors.length) {
@@ -554,7 +741,14 @@ async function syncChaoxing() {
     await persist();
     renderList();
     await syncNotifications();
-    if (!result.errors.length) ctx.ui.toast('已同步 ' + result.items.length + ' 条');
+    if (!result.errors.length) {
+      if (result.listOnly) {
+        ctx.ui.toast('已读取 ' + chaoxing.courses.length + ' 门课程，勾选后点同步');
+      } else {
+        const scope = result.skipped ? '（跳过 ' + result.skipped + ' 门课程）' : '';
+        ctx.ui.toast('已同步 ' + result.items.length + ' 条' + scope);
+      }
+    }
   } catch (e) {
     chaoxing.error = errText(e);
     ctx.ui.toast('同步失败：' + chaoxing.error);
@@ -590,9 +784,16 @@ async function fetchChaoxingDeadlines(cookie, onStep) {
   const errors = [];
   onStep('读取课程…');
   const courses = parseCourseList(await get(CX_COURSE_URL));
+  // 课程列表就是这次同步的产物：先落盘，后面哪一步失败都不影响下次选课。
+  await rememberCourses(courses);
+  const listOnly = chaoxing.courseMode === 'white'
+    && !chaoxing.courseSel.length
+    && chaoxing.courses.length > 0;
+  const { chosen, skipped } = selectCourses(courses, chaoxing.courseMode, chaoxing.courseSel);
 
-  for (const course of courses) {
-    onStep('作业：' + course.name);
+  for (let i = 0; i < chosen.length; i += 1) {
+    const course = chosen[i];
+    onStep('作业 ' + (i + 1) + '/' + chosen.length + '：' + course.name);
     try {
       found.push(...(await fetchCourseHomework(course, get)));
     } catch (e) {
@@ -613,7 +814,24 @@ async function fetchChaoxingDeadlines(cookie, onStep) {
   const byId = new Map();
   for (const item of found) byId.set(item.id, item);
   const sorted = [...byId.values()].sort((a, b) => a.due - b.due);
-  return { items: sorted, errors };
+  return {
+    items: sorted,
+    errors,
+    skipped: skipped.length,
+    skippedIds: skipped.map((course) => course.id),
+    listOnly,
+  };
+}
+
+/** 记下这次读到的课程列表，并把已失效的勾选 key 清掉。 */
+async function rememberCourses(courses) {
+  chaoxing.courses = normalizeCourses(courses);
+  const alive = new Set(chaoxing.courses.map(courseKey));
+  const kept = chaoxing.courseSel.filter((key) => alive.has(key));
+  const changed = kept.length !== chaoxing.courseSel.length;
+  chaoxing.courseSel = kept;
+  if (changed) await saveCourseScope();
+  else await ctx.storage.set(CX_COURSES_KEY, chaoxing.courses);
 }
 
 async function fetchCourseHomework(course, get) {
@@ -936,7 +1154,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function mergeSynced(list) {
+function mergeSynced(list, skippedIds) {
   const byId = new Map(items.map((it) => [it.id, it]));
   const seen = new Set();
   for (const raw of list) {
@@ -970,7 +1188,14 @@ function mergeSynced(list) {
     items.push(item);
     byId.set(id, item);
   }
-  items = items.filter((it) => it.source !== 'chaoxing' || seen.has(it.id) || it.done);
+  // 本轮按名单跳过的课程：保留上次同步到的条目。否则切一次白名单就会把
+  // 其它课程的条目全删掉（seen 里没有它们并不代表作业没了）。
+  const skipped = new Set((skippedIds || []).map(String));
+  items = items.filter((it) => {
+    if (it.source !== 'chaoxing' || seen.has(it.id) || it.done) return true;
+    const match = String(it.id).match(/^cx-w-([^-]+)-/);
+    return !!(match && skipped.has(match[1]));
+  });
 }
 
 function errText(error) {

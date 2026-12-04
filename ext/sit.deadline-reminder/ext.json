@@ -7,7 +7,7 @@
   "icon": "line:event",
   "type": "bundle",
   "runtime": "cordis",
-  "version": "1.4.3",
+  "version": "1.5.0",
   "main": "main.js",
   "style": "style.css",
   "permissions": ["storage", "notification", "network", "secrets", "clipboard", "login", "background"],
