@@ -133,10 +133,10 @@
       "icon": "line:flag",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.1.1",
-      "zip": "dist/sit.game-xiangqi/1.1.1.zip",
-      "sha256": "afd8392594ff39a7361cd15269f0ed1af641f60be2f592f2d9dcb100e5e688b9",
-      "size": 12442,
+      "version": "1.1.0",
+      "zip": "dist/sit.game-xiangqi/1.1.0.zip",
+      "sha256": "0cf55233b63ab7225f6dfc88c5c6847ff3e5a05bfd6dcbeb858cd9a90258179e",
+      "size": 12431,
       "permissions": [
         "couple",
         "camera"
