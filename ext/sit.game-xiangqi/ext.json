@@ -1,0 +1,15 @@
+{
+  "id": "sit.game-xiangqi",
+  "name": "中国象棋",
+  "desc": "人机对弈 + 局域网扫码联机，支持悔棋与四档难度",
+  "author": "AntiSIT",
+  "category": "娱乐",
+  "icon": "line:flag",
+  "type": "bundle",
+  "version": "1.0.0",
+  "permissions": ["couple", "camera"],
+  "minAppVersion": "1.48.3",
+  "runtime": "cordis",
+  "main": "main.js",
+  "style": "style.css"
+}

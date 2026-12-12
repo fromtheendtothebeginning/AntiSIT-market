@@ -125,6 +125,25 @@
       "minAppVersion": "1.25.0"
     },
     {
+      "id": "sit.game-xiangqi",
+      "name": "中国象棋",
+      "desc": "人机对弈 + 局域网扫码联机，支持悔棋与四档难度",
+      "author": "AntiSIT",
+      "category": "娱乐",
+      "icon": "line:flag",
+      "type": "bundle",
+      "runtime": "cordis",
+      "version": "1.0.0",
+      "zip": "dist/sit.game-xiangqi/1.0.0.zip",
+      "sha256": "80b150007a91b2770601ef11c6a867fea2c95cb93741c2095e05d0e067161de9",
+      "size": 9880,
+      "permissions": [
+        "couple",
+        "camera"
+      ],
+      "minAppVersion": "1.48.3"
+    },
+    {
       "id": "sit.portal",
       "name": "SIT融合门户",
       "desc": "学校融合门户（服务大厅）：办证、办事、查信息一网通办；需连校内网或校园 VPN（服务器模式下 App 会自动走校园隧道）",

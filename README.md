@@ -39,13 +39,14 @@ App 内置公钥，**验签通过才认目录**，每个 zip 还要对得上目�
 |---|---|---|
 | [`sit.game-2048`](ext/sit.game-2048) | 2048：滑动合数字、最高分存本机 | [gabrielecirulli/2048](https://github.com/gabrielecirulli/2048) · MIT |
 | [`sit.game-minesweeper`](ext/sit.game-minesweeper) | 扫雷：10×10 二十颗雷，标记模式 / 长按插旗，**不声明任何权限**（不存数据不联网） | [kubowania/minesweeper](https://github.com/kubowania/minesweeper) · MIT |
+| [`sit.game-xiangqi`](ext/sit.game-xiangqi) | **中国象棋**：人机四档难度 + 同一 Wi-Fi 下扫码联机；Canvas 棋盘、悔棋、认输；联机复用情侣课表的直连通道 | 原创 |
 | [`sit.deadline-reminder`](ext/sit.deadline-reminder) | **学习通截止提醒**：未完成作业 / 考试按截止时间陈列、到点前弹通知；可只读同步学习通 | 原创 · GPL-3.0-only |
 | [`sit.experiment-reminder`](ext/sit.experiment-reminder) | **SIT大物实验提醒**：学院实验平台里未提交的大物实验报告、开始 / 截止时间与倒计时，到点前弹通知；可选后台刷新（走 `campus_net` 校内明文 http + `background` 前台服务） | 原创 · GPL-3.0-only |
 | [`sit.campus-map`](ext/sit.campus-map) | **SIT校园地图**：像素风校园地图（找楼 / 找路 / 周边），web 型条目直接打开站点 | [sitmc.club](https://www.sitmc.club/pixelsit/) · 第三方站点 |
 | [`sit.portal`](ext/sit.portal) | **SIT融合门户**：学校融合门户 / 服务大厅，一网通办；**需要校内网或校园 VPN**（服务器模式下 App 自动走校园隧道） | [portal.sit.edu.cn](https://portal.sit.edu.cn/) · 学校站点 |
 | [`sit.couple-timetable`](ext/sit.couple-timetable) | **情侣课表**：两台手机在同一 Wi-Fi / 热点下直连，6 位码或二维码配对，互看课表、算共同空闲；**不经过服务器** | 原创 |
 
-两个游戏条目都是**改编版**：`ext/<id>/NOTICE.md` 写清了上游仓库、锁定的 commit 与改了哪几处
+2048 与扫雷两个条目是**改编版**：`ext/<id>/NOTICE.md` 写清了上游仓库、锁定的 commit 与改了哪几处
 （换掉 `localStorage`、去外链字体、手机版式、中文文案等），`LICENSE` 随包一起打进 zip
 ——MIT 要求「随副本带上许可与版权声明」，所以它们属于要发出去的东西，不会被 `skipInZip` 跳过。
 
