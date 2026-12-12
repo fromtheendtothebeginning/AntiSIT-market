@@ -1123,7 +1123,7 @@ function renderLanSetup(ctx) {
   }
 
   const buttons = [];
-  if (!isGuest) {
+  if (!isGuest && !paired && !state.qrText) {
     buttons.push(
       AntiUI.button('创建房间', {
         variant: 'primary',
@@ -1133,7 +1133,7 @@ function renderLanSetup(ctx) {
       }),
     );
   }
-  if (!isHost) {
+  if (!isHost && !paired) {
     buttons.push(
       AntiUI.button('扫码加入', {
         block: true,

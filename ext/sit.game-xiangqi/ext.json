@@ -6,7 +6,7 @@
   "category": "娱乐",
   "icon": "line:flag",
   "type": "bundle",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "permissions": ["couple", "camera"],
   "minAppVersion": "1.48.3",
   "runtime": "cordis",
