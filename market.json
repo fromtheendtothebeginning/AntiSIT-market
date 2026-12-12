@@ -127,16 +127,16 @@
     {
       "id": "sit.game-xiangqi",
       "name": "中国象棋",
-      "desc": "人机对弈 + 局域网扫码联机，支持悔棋与四档难度",
+      "desc": "人机四档、走子动画、绝杀弹窗；同 Wi-Fi 扫码联机，可执红或执黑",
       "author": "AntiSIT",
       "category": "娱乐",
       "icon": "line:flag",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.0.0",
-      "zip": "dist/sit.game-xiangqi/1.0.0.zip",
-      "sha256": "80b150007a91b2770601ef11c6a867fea2c95cb93741c2095e05d0e067161de9",
-      "size": 9880,
+      "version": "1.1.0",
+      "zip": "dist/sit.game-xiangqi/1.1.0.zip",
+      "sha256": "0cf55233b63ab7225f6dfc88c5c6847ff3e5a05bfd6dcbeb858cd9a90258179e",
+      "size": 12431,
       "permissions": [
         "couple",
         "camera"
