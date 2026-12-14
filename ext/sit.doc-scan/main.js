@@ -1,6 +1,10 @@
 // 扫描件：内置 Cordis 拓展。拍照 / 相册选图 → 自动找纸张四角 → 透视校正 → 去阴影 /
 // 去彩色水印 / 去彩色笔迹 → 多页导出 PDF 或 JPG。
 //
+// 1.2.0 起：取景页自由拖出来的四角（宿主 ctx.camera.scan 返回的 quad）当先验，
+// 按「四边各外扩 6%」裁块检测，并用四边形 IoU 判断检测是否跑偏；检测本身走
+// 1600 + 800 双尺度交叉验证，两档 IoU 达标就按 0.7/0.3 混一次角点。
+//
 // 文件分两半：上半是纯函数（只吃 {data,width,height} 普通对象，不碰 window / document），
 // 供 Node 冒烟测试直接 import；下半是 Cordis 插件与界面，只在 apply 之后才碰 DOM。
 //
@@ -17,6 +21,14 @@ const PREVIEW_FAST = 460;
 const PRIOR_IOU = 0.55;
 // 取景框各边外扩比例：给纸角留一点余量。
 const PRIOR_EXPAND = 0.06;
+// 先验四边形的最小面积（占整幅比例）：比这更小说明框出来的不是一张纸，按没有先验处理。
+const PRIOR_MIN_AREA = 0.01;
+// 双尺度检测：主检测用 MAX_SIDE（1600），副检测固定 800，只做交叉验证。
+const CROSS_SIDE = 800;
+// 两档结果的 IoU 高于它才算「看到同一块纸边」，才把角点混到一起。
+const CROSS_MERGE_IOU = 0.85;
+// 混角点时高分那档的权重：另一档只负责把角点拉稳，不改变归属。
+const CROSS_MERGE_WEIGHT = 0.7;
 // 参数改动的合并窗口（ms）：连续点滤镜 / 拖开关时只在停下来后重算一次。
 const PREVIEW_DEBOUNCE = 120;
 // 宿主 files.save 的单文件上限（packages/plugin_ext/lib/ext_files.dart）。
@@ -691,7 +703,34 @@ function refineQuad(quad, points, radius, rounds) {
   return cur;
 }
 
-// ---------- 取景框先验（归一化矩形 0..1）----------
+// ---------- 取景框先验（归一化四边形 0..1，TL → TR → BR → BL）----------
+
+// 宿主的 quad 是归一化四角：点数不对 / NaN / 面积过小 / 非凸一律丢掉，当没有先验
+// —— 几何里不能进脏值，一个错位的先验比没有先验更容易把纸裁歪。
+// 顺序在归一化后重排一次：宿主约定就是 TL,TR,BR,BL，但重排成本可忽略，而且这样
+// 后面「同名角加权平均」只依赖下标，不再依赖两端顺序恰好一致。
+function normalizeQuad(value) {
+  if (!value || typeof value !== 'object' || value.length !== 4) return null;
+  const pts = [];
+  for (let i = 0; i < 4; i++) {
+    const p = value[i];
+    if (!p || typeof p !== 'object' || p.length == null || p.length < 2) return null;
+    const x = Number(p[0]);
+    const y = Number(p[1]);
+    if (!isFinite(x) || !isFinite(y)) return null;
+    pts.push([clamp(x, 0, 1), clamp(y, 0, 1)]);
+  }
+  // 先按宿主给的顺序验凸：orderQuad 会把任意四点按「绕形心的角度」重排成不自交的
+  // 顺序，等于把交叉四边形悄悄「修好」，非凸就漏检了。宿主契约是 TL,TR,BR,BL，
+  // 合法四角在这个顺序下必然同号；交叉 / 凹的一律当坏先验。
+  if (!isConvexQuad(pts)) return null;
+  const quad = orderQuad(pts);
+  if (!quad) return null;
+  if (quadArea(quad) < PRIOR_MIN_AREA) return null;
+  if (!isConvexQuad(quad)) return null;
+  if (quadIsDegenerate(quad)) return null;
+  return quad;
+}
 
 // 宿主的 frame 是归一化矩形；缺字段 / NaN / 反向 / 太小一律当没有——几何里不能进 NaN。
 function normalizeRect(rect) {
@@ -731,6 +770,86 @@ function rectToQuad(rect) {
     [rect.x + rect.w, rect.y + rect.h],
     [rect.x, rect.y + rect.h],
   ];
+}
+
+// 从宿主 scan() / capture() 的返回里取先验四角。
+// 新宿主给 quad（归一化四角）；只有 frame 的旧宿主按轴对齐矩形换算；两者都没有
+//（相册选图）返回 null。注意 quad **存在但形状不合法**时不再退回 frame：那说明宿主
+// 契约已经坏了，拿一个错位的 frame 当先验比没有先验更容易把纸裁歪。
+function priorFromScan(result) {
+  if (!result || typeof result !== 'object') return null;
+  if (result.quad != null) return normalizeQuad(result.quad);
+  const rect = normalizeRect(result.frame);
+  return rect ? rectToQuad(rect) : null;
+}
+
+// detectQuad 的 prior 既接受归一化四边形，也接受 1.1.x 那套归一化矩形。
+function priorArg(value) {
+  if (!value) return null;
+  if (value.length === 4) return normalizeQuad(value);
+  const rect = normalizeRect(value);
+  return rect ? rectToQuad(rect) : null;
+}
+
+// 四边形的外接矩形（归一化）。裁块与「还在框附近吗」的判断都按它走。
+function quadBounds(quad) {
+  const q = orderQuad(quad) || fullFrameQuad();
+  let x0 = 1;
+  let y0 = 1;
+  let x1 = 0;
+  let y1 = 0;
+  for (let i = 0; i < 4; i++) {
+    const p = q[i];
+    if (p[0] < x0) x0 = p[0];
+    if (p[1] < y0) y0 = p[1];
+    if (p[0] > x1) x1 = p[0];
+    if (p[1] > y1) y1 = p[1];
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+// 先验四边各往外推「边长 × 6%」，再取推完的凸包外接矩形当检测区域。
+// 为什么不直接放大外接矩形：斜拍时四角的边不与画幅对齐，放大外接矩形会在两端
+// 各白给一大块，桌面 / 手指又从那儿溜进连通域；按真实四条边推，多出来的面积贴着纸边。
+function expandQuadRect(quad, pad) {
+  const q = orderQuad(quad);
+  if (!q) return null;
+  const p = pad == null ? PRIOR_EXPAND : Math.max(0, pad);
+  const box = quadBounds(q);
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < 4; i++) {
+    cx += q[i][0];
+    cy += q[i][1];
+  }
+  cx /= 4;
+  cy /= 4;
+  const lines = [];
+  for (let i = 0; i < 4; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % 4];
+    const len = pointDist(a, b);
+    const ux = len > 1e-9 ? (b[0] - a[0]) / len : 1;
+    const uy = len > 1e-9 ? (b[1] - a[1]) / len : 0;
+    // 外法线：边中点相对形心的方向就是「外面」
+    let nx = -uy;
+    let ny = ux;
+    if (nx * ((a[0] + b[0]) / 2 - cx) + ny * ((a[1] + b[1]) / 2 - cy) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    const d = p * len;
+    // 点法式直线：平移后的边过点 a + n·d
+    lines.push({ nx: nx, ny: ny, c: nx * (a[0] + nx * d) + ny * (a[1] + ny * d) });
+  }
+  const corners = [];
+  for (let i = 0; i < 4; i++) {
+    const hit = intersectLines(lines[(i + 3) % 4], lines[i]);
+    if (!hit || !isFinite(hit[0]) || !isFinite(hit[1])) return expandRect(box, p);
+    corners.push(hit);
+  }
+  // 推完的角会跑出 0..1（外扩本来就该出去）：expandRect 负责夹回画面并保底 6%
+  return expandRect(quadBounds(corners), 0);
 }
 
 // 按归一化矩形裁像素：先裁再检测，正文 / 桌面 / 手指都被挡在框外。
@@ -969,28 +1088,98 @@ function detectQuadCore(img, opt) {
   return { quad: norm, score: clamp(best.score, 0, 1), support: best.support, coverage: best.coverage };
 }
 
-// 找纸张四角。options.prior = 归一化取景框：先按框（各边外扩 6%）裁一块再检测——
-// 框已经把整张照片的大部分排除了，正文 / 桌面 / 手指都不会再骗到连通域；
-// 检测结果与框 IoU 太低（< 0.55）说明它跑偏了，直接用框。没有 prior 时退回全图检测。
+// 两个四边形「同名角」加权平均（TL 对 TL …）。两档检测看到的是同一块纸边时，
+// 用它把角点往中间拉一点，抑制单档尺度 ±1~2px 的抖动。main 那档必须占大头。
+function blendQuads(main, other, weight) {
+  const a = orderQuad(main);
+  const b = orderQuad(other);
+  if (!a) return b;
+  if (!b) return a;
+  const raw = Number(weight);
+  const w = isFinite(raw) ? clamp(raw, 0.5, 1) : CROSS_MERGE_WEIGHT;
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    out.push([a[i][0] * w + b[i][0] * (1 - w), a[i][1] * w + b[i][1] * (1 - w)]);
+  }
+  return out;
+}
+
+// detectQuadCore 只读 maxSide / minEdge / minArea：双尺度时把这三个挑出来重传，
+// 别把 prior 之类的字段带下去（它不需要，也免得以后误用）。
+function coreOptions(opt, side) {
+  return { maxSide: side, minEdge: opt.minEdge, minArea: opt.minArea };
+}
+
+// 双尺度检测：同一张图在 1600 / 800（长边）各跑一次 detectQuadCore，按 score 取最优。
+// 800 那档只做交叉验证（不重跑增强链、不生成缩略图），代价约为主检测的 1/4。
+// 两档 IoU > 0.85 说明看到的是同一块纸边，此时把高分那档的角点按 0.7 / 0.3 混一次，
+// 单档的 ±1~2px 抖动被抹掉；IoU 低说明两档意见不一致，只信高分那档。
+function detectQuadScales(img, options) {
+  const opt = options || {};
+  const hiSide = Math.max(64, Math.round(opt.maxSide == null ? MAX_SIDE : opt.maxSide));
+  const wantCross = opt.crossSide == null ? Math.min(CROSS_SIDE, Math.round(hiSide / 2)) : Math.round(opt.crossSide);
+  const loSide = Math.max(64, Math.min(hiSide, wantCross));
+  const hi = detectQuadCore(img, coreOptions(opt, hiSide));
+  // 图比副尺度还小的话，两档就是同一张图，跑两遍纯浪费
+  const longSide = Math.max(img.width, img.height);
+  if (loSide >= hiSide || longSide <= loSide * 1.1) {
+    return { quad: hi.quad, score: hi.score, support: hi.support, coverage: hi.coverage, merged: false, scales: hi.quad ? 1 : 0, iou: 0 };
+  }
+  const lo = detectQuadCore(img, coreOptions(opt, loSide));
+  if (!hi.quad) {
+    return { quad: lo.quad, score: lo.score, support: lo.support, coverage: lo.coverage, merged: false, scales: lo.quad ? 1 : 0, iou: 0 };
+  }
+  if (!lo.quad) {
+    return { quad: hi.quad, score: hi.score, support: hi.support, coverage: hi.coverage, merged: false, scales: 1, iou: 0 };
+  }
+  const iou = quadIoU(hi.quad, lo.quad);
+  const main = hi.score >= lo.score ? hi : lo;
+  const other = main === hi ? lo : hi;
+  const need = opt.mergeIoU == null ? CROSS_MERGE_IOU : opt.mergeIoU;
+  if (iou < need) {
+    return { quad: main.quad, score: main.score, support: main.support, coverage: main.coverage, merged: false, scales: 2, iou: iou };
+  }
+  const blended = blendQuads(main.quad, other.quad, opt.mergeWeight);
+  // 混合结果必须仍然是「像一张纸」的凸四边形：混到退化就退回高分那档
+  const ok = !!blended && isConvexQuad(blended) && !quadIsDegenerate(blended) &&
+    quadMinSide(blended) >= quadMinSide(main.quad) * 0.5;
+  return {
+    quad: ok ? blended : main.quad,
+    score: main.score,
+    support: main.support,
+    coverage: main.coverage,
+    merged: ok,
+    scales: 2,
+    iou: iou,
+  };
+}
+
+// 找纸张四角。options.prior = 取景四角（归一化四边形；1.1.x 的归一化矩形也接受）：
+// 先按这个四角的四条边各外推 6%，取外推后的外接矩形裁一块再检测——框已经把整张照片的
+// 大部分排除了，正文 / 桌面 / 手指都不会再骗到连通域。检测结果与先验的**四边形 IoU**
+// 太低（< 0.55）说明它跑偏了，直接采用先验四角。没有 prior 时退回全图检测。
+// 两个分支都走双尺度（1600 + 800），四角定位比单尺度稳。
 function detectQuad(img, options) {
   const opt = options || {};
-  const prior = normalizeRect(opt.prior);
+  const prior = priorArg(opt.prior);
   if (prior) {
-    const region = expandRect(prior, opt.priorExpand == null ? PRIOR_EXPAND : opt.priorExpand);
+    const region = expandQuadRect(prior, opt.priorExpand == null ? PRIOR_EXPAND : opt.priorExpand);
     let quad = null;
     let score = 0;
     let support = 0;
+    let iou = 0;
+    let core = null;
     try {
       const crop = cropRect(img, region);
-      const core = detectQuadCore(crop, opt);
+      core = detectQuadScales(crop, opt);
       if (core.quad) {
         const mapped = core.quad.map(function (p) {
           return [region.x + p[0] * region.w, region.y + p[1] * region.h];
         });
-        const iou = quadIoU(mapped, rectToQuad(prior));
+        iou = quadIoU(mapped, prior);
         if (iou >= (opt.priorIoU == null ? PRIOR_IOU : opt.priorIoU)) {
           quad = orderQuad(mapped);
-          // 落在框附近的候选加分：框是用户的意图，检测到的边缘应当尊重它
+          // 贴着先验的候选加分：先验是用户的意图，检测到的边缘应当尊重它
           score = core.score + iou * 0.15;
           support = core.support;
         }
@@ -998,16 +1187,47 @@ function detectQuad(img, options) {
     } catch (_) {
       quad = null;
     }
+    const scales = core ? core.scales : 0;
     if (!quad) {
-      return { quad: rectToQuad(prior), detected: true, fromPrior: true, confidence: 0.35, score: 0.35, support: 0 };
+      return {
+        quad: prior.map(function (p) { return [p[0], p[1]]; }),
+        detected: true,
+        fromPrior: true,
+        confidence: 0.35,
+        score: 0.35,
+        support: 0,
+        iou: iou,
+        merged: false,
+        scales: scales,
+      };
     }
-    return { quad: quad, detected: true, fromPrior: false, confidence: clamp(score, 0, 1), score: score, support: support };
+    return {
+      quad: quad,
+      detected: true,
+      fromPrior: false,
+      confidence: clamp(score, 0, 1),
+      score: score,
+      support: support,
+      iou: iou,
+      merged: !!core.merged,
+      scales: scales,
+    };
   }
-  const core = detectQuadCore(img, opt);
+  const core = detectQuadScales(img, opt);
   if (!core.quad) {
-    return { quad: fullFrameQuad(), detected: false, fromPrior: false, confidence: 0, score: 0, support: 0 };
+    return { quad: fullFrameQuad(), detected: false, fromPrior: false, confidence: 0, score: 0, support: 0, iou: 0, merged: false, scales: core.scales };
   }
-  return { quad: core.quad, detected: true, fromPrior: false, confidence: core.score, score: core.score, support: core.support };
+  return {
+    quad: core.quad,
+    detected: true,
+    fromPrior: false,
+    confidence: clamp(core.score, 0, 1),
+    score: core.score,
+    support: core.support,
+    iou: 0,
+    merged: !!core.merged,
+    scales: core.scales,
+  };
 }
 // ==================== 纯函数：去阴影 / 滤镜 ====================
 
@@ -1966,7 +2186,7 @@ const DocScanPlugin = {
           await withBusy('正在重新识别', async function () {
             const src = await pageSource(page);
             // 有取景框就继续用它当先验：重识别沿用同一套裁边意图，不会越修越偏
-            const found = detectQuad(src, { maxSide: 400, prior: page.frame });
+            const found = detectQuad(src, { maxSide: MAX_SIDE, prior: page.prior });
             page.quad = found.quad;
             page.confidence = found.confidence == null ? 0 : found.confidence;
             page.fromPrior = !!found.fromPrior;
@@ -2006,7 +2226,9 @@ const DocScanPlugin = {
     }
 
     // 加一页：解码 → 降到 MAX_SIDE → 用取景框（若有）当先验找四角 → 生成缩略图。
-    async function addFromBase64(base64, mime, frame) {
+    // prior 是归一化四角（TL,TR,BR,BL）：scan() 的新宿主直接给 quad，只有 frame 的旧宿主
+    // 按轴对齐矩形换算，相册选图没有先验 → null。
+    async function addFromBase64(base64, mime, prior) {
       if (!base64) {
         toast('这张图没有内容');
         return null;
@@ -2033,17 +2255,17 @@ const DocScanPlugin = {
         const url = box.canvas.toDataURL('image/jpeg', 0.92);
         releaseCanvas(box.canvas);
         const plain = { data: pixels.data, width: pixels.width, height: pixels.height };
-        // 只有 scan 会带 frame；相册选图没有，prior 为 null 时走全图检测
-        const prior = normalizeRect(frame);
-        const found = detectQuad(plain, { maxSide: 400, prior: prior });
+        // 只有 scan / capture 会带先验；相册选图没有，为 null 时走全图检测
+        const priorQuad = normalizeQuad(prior);
+        const found = detectQuad(plain, { maxSide: MAX_SIDE, prior: priorQuad });
         const page = {
           id: state.nextId++,
           url: url,
           width: plain.width,
           height: plain.height,
           quad: found.quad,
-          // 取景框留着：之后「重新识别」仍按同一个框找，不会越修越偏
-          frame: prior,
+          // 取景四角留着：之后「重新识别 / 用取景框」都回到这份人工意图，不会越修越偏
+          prior: priorQuad,
           confidence: found.confidence == null ? (found.detected ? 0.7 : 0) : found.confidence,
           fromPrior: !!found.fromPrior,
           filter: state.prefs.filter,
@@ -2097,8 +2319,9 @@ const DocScanPlugin = {
           toast('已取消拍照');
           return;
         }
+        // shot.quad（新宿主）优先，退到 shot.frame（旧宿主），都没有就当没有先验
         const page = await withBusy('正在处理照片', function () {
-          return addFromBase64(shot.base64, shot.mime, shot.frame);
+          return addFromBase64(shot.base64, shot.mime, priorFromScan(shot));
         });
         if (page) openEditor(page);
       } catch (e) {
@@ -2324,7 +2547,10 @@ const DocScanPlugin = {
       }
 
       const canvasBox = K.el('div', { class: 'ds-canvas-box' }, [canvas, svg]);
-      const hint = K.el('div', { class: 'ds-hint', text: '正在载入…' });
+      // 状态行：「怎么操作」+ 低干扰的置信度后缀（如「· 自动识别 86%」）
+      const hintText = K.el('span', { class: 'ds-hint-text', text: '正在载入…' });
+      const hintConf = K.el('span', { class: 'ds-hint-conf', text: '' });
+      const hint = K.el('div', { class: 'ds-hint' }, [hintText, hintConf]);
       // 置信度不高时的一行提示：说清「可以自己拖」，不假装识别很准
       const tip = K.el('div', { class: 'ds-tip', text: '' });
 
@@ -2410,10 +2636,35 @@ const DocScanPlugin = {
         }),
       ]);
 
+      // 「用取景框」：拍照时拖出来的那四角是最靠得住的人工意图。检测把裁边带歪之后，
+      // 一键回到拍照时的框并重算预览。相册选图没有先验时这个入口不出现（类名控制显示）。
+      const priorBtn = K.button('用取景框', {
+        variant: 'ghost',
+        class: 'au-btn--sm ds-prior-btn' + (page.prior ? ' ds-prior-btn--on' : ''),
+        onClick: usePrior,
+      });
+
+      function usePrior() {
+        if (!page.prior) {
+          toast('这一页没有取景框');
+          return;
+        }
+        page.quad = page.prior.map(function (p) { return [p[0], p[1]]; });
+        page.confidence = 0.35;
+        page.fromPrior = true;
+        paintOverlay();
+        updateTip();
+        updateHint();
+        schedulePreview(0);
+        buildThumbs();
+        toast('已恢复拍照时的取景框');
+      }
+
       // 顶部操作条：重新识别 / 删除本页 / 完成。删除与返回一样会离开这一页，
       // 所以放在一起，避免用户翻到页面底部去找。
       const topActions = K.el('div', { class: 'ds-top-actions' }, [
         K.iconButton('refresh', { label: '重新识别四角', onClick: redetect }),
+        priorBtn,
         K.iconButton('trash', { label: '删除本页', onClick: deleteThis }),
         K.button('完成', { class: 'au-btn--sm', onClick: function () { try { stack.close(); } catch (_) {} } }),
       ]);
@@ -2482,12 +2733,13 @@ const DocScanPlugin = {
         try {
           await withBusy('正在重新识别', async function () {
             const source = await getSrc();
-            const found = detectQuad(source, { maxSide: 400, prior: page.frame });
+            const found = detectQuad(source, { maxSide: MAX_SIDE, prior: page.prior });
             page.quad = found.quad;
             page.confidence = found.confidence == null ? 0 : found.confidence;
             page.fromPrior = !!found.fromPrior;
             paintOverlay();
             updateTip();
+            updateHint();
             schedulePreview(0);
             buildThumbs();
             toast(found.fromPrior ? '没找到纸边，先按取景框处理' : found.detected ? '已重新识别四角' : '没找到纸张边缘，先按整幅处理');
@@ -2508,10 +2760,28 @@ const DocScanPlugin = {
         schedulePreview(PREVIEW_DEBOUNCE);
       }
 
+      // 置信度后缀：给具体百分比，不做「很准 / 一般」这种没有依据的分级。
+      function confidenceSuffix() {
+        const c = clamp(page.confidence, 0, 1);
+        if (page.fromPrior) return '取景框 ' + Math.round(c * 100) + '%';
+        if (!(c > 0)) return '未识别到纸边';
+        return '自动识别 ' + Math.round(c * 100) + '%';
+      }
+
+      function updateHint() {
+        hintText.textContent = picking ? '点按预览里的水印颜色' : '拖动四角对准纸张边缘';
+        const suffix = confidenceSuffix();
+        hintConf.textContent = suffix ? '· ' + suffix : '';
+      }
+
       function updateTip() {
+        // <55% 时压一行提示：承认不准，并告诉用户下一步该干什么
         const low = !(page.confidence >= 0.55);
-        tip.textContent = low ? '自动识别不太准，可拖动四角微调' : '';
-        tip.classList.toggle('show', low);
+        let text = '';
+        if (page.fromPrior) text = '没找到纸边，先按取景框裁剪；可拖动四角微调';
+        else if (low) text = '自动识别不太准，可拖动四角微调';
+        tip.textContent = text;
+        tip.classList.toggle('show', !!text);
       }
 
       function drawPreview() {
@@ -2667,7 +2937,7 @@ const DocScanPlugin = {
         const text = picking ? '取消取色' : (color ? '重取' : '取色');
         if (label) label.textContent = text;
         else pickBtn.textContent = text;
-        hint.textContent = picking ? '点按预览里的水印颜色' : '拖动四角对准纸张边缘';
+        updateHint();
       }
 
       function clearWatermark() {
@@ -2749,7 +3019,8 @@ const DocScanPlugin = {
           buildThumbs();
           updateWatermark();
         } catch (e) {
-          hint.textContent = '这一页载入失败';
+          hintText.textContent = '这一页载入失败';
+          hintConf.textContent = '';
           toastError('打开这一页失败', e);
         }
       })();
@@ -2804,8 +3075,15 @@ export {
   fitQuadFromLines,
   detectQuad,
   detectQuadCore,
+  detectQuadScales,
+  blendQuads,
+  normalizeQuad,
   normalizeRect,
+  priorFromScan,
+  priorArg,
   expandRect,
+  expandQuadRect,
+  quadBounds,
   rectToQuad,
   cropRect,
   polygonSignedArea,

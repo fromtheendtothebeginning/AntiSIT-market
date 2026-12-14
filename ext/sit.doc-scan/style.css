@@ -112,6 +112,16 @@
   gap: 2px;
 }
 
+/* 「用取景框」：只有本页存了拍照时的取景框才出现。au-btn 自带 inline-flex，
+   所以不能靠 [hidden] 藏，得用一个更具体的类把它压掉。 */
+.ds-top-actions .ds-prior-btn {
+  display: none;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.ds-top-actions .ds-prior-btn.ds-prior-btn--on { display: inline-flex; }
+
 .ds-canvas-box {
   position: relative;
   display: flex;
@@ -167,6 +177,14 @@
   line-height: 1.5;
   padding-left: 2px;
 }
+
+.ds-hint-conf {
+  color: var(--antisit-text-muted);
+  opacity: .72;
+  white-space: nowrap;
+}
+
+.ds-hint-conf:empty { display: none; }
 
 /* 置信度低时的一行提示；默认不占位 */
 .ds-tip {
