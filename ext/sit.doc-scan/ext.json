@@ -7,7 +7,7 @@
   "icon": "line:photo_camera",
   "type": "bundle",
   "runtime": "cordis",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "main": "main.js",
   "style": "style.css",
   "permissions": ["files", "camera", "storage"],
