@@ -259,11 +259,12 @@ git add -A && git commit -m "市场：<id> v<x.y.z>" && git push
 
 App 里按顺序试这几个地址，谁先返回用谁（内容都过验签，所以镜像不可信也无所谓）：
 
+* `https://anticraft.top/market/`（官方自建主镜像，直接推文件，no-cache）
 * `https://cdn.jsdelivr.net/gh/fromtheendtothebeginning/AntiSIT-market@main/`
 * `https://raw.githubusercontent.com/fromtheendtothebeginning/AntiSIT-market/main/`
 
-想加国内镜像（比如放在自己的服务器上），把 `market.json` / `market.json.sig` / `dist/**`
-原样拷过去就行——不需要写接口，也不怕镜像篡改。
+官方主镜像由 `bash tool/market_mirror.sh` 推送（`market.json` / `market.json.sig` / `dist/**`
+到 `anticraft.top/market/`）；想加别的镜像也把这几样原样拷过去就行——不需要写接口，也不怕镜像篡改。
 
 ## 本地开发
 
