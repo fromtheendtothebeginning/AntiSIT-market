@@ -66,6 +66,27 @@
       "minAppVersion": "1.38.0"
     },
     {
+      "id": "sit.doc-scan",
+      "name": "扫描件",
+      "desc": "拍照或选图，自动校正纸张边缘、去阴影去彩笔，多页导出 PDF 或图片",
+      "author": "AntiSIT",
+      "category": "工具",
+      "icon": "line:photo_camera",
+      "type": "bundle",
+      "runtime": "cordis",
+      "version": "1.0.0",
+      "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
+      "zip": "dist/sit.doc-scan/1.0.0.zip",
+      "sha256": "47ea94e2fadf167e68dd2e1720ffa4531324fc53e8ec76557890b80ae765f11b",
+      "size": 27259,
+      "permissions": [
+        "files",
+        "camera",
+        "storage"
+      ],
+      "minAppVersion": "1.48.6-dev.2"
+    },
+    {
       "id": "sit.experiment-reminder",
       "name": "SIT大物实验提醒",
       "desc": "大物实验报告未提交一目了然，实验开始 / 截止时间与倒计时，到点前推送提醒",

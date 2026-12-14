@@ -1,0 +1,40 @@
+# 扫描件（sit.doc-scan）
+
+拍照或相册选图 → 自动找纸张四角 → 透视校正 → 去阴影 / 去彩色水印 / 去彩色笔迹 →
+多页导出 PDF 或 JPG。全部处理在 WebView 的 Canvas2D + 纯 JS 里完成：**不联网、不引第三方
+库、不用 WASM**，也没有任何资源外链。
+
+## 来源与许可
+
+本拓展是原创实现（AntiSIT 维护），随包无第三方代码。下面的项目只被用来**参考算法思路与参数
+区间**，没有复制它们的源码；其中 GPL 项目（unpaper、OpenNoteScanner）仅阅读设计，未搬运代码。
+
+| 项目 | 许可 | 参考了什么 |
+|---|---|---|
+| [jscanify](https://github.com/ColonelParrot/jscanify) | MIT | 文档扫描的整条流水线（四角 → 单应 → 增强）；它依赖 opencv.js（wasm），这里只照搬流程 |
+| [unpaper](https://github.com/openpaperwork/unpaper) | GPL-2.0 | 后处理思路（去阴影 / 二值化 / 去噪） |
+| [page_dewarp](https://github.com/mzucker/page_dewarp) | MIT | 边线拟合与纸角补回 |
+| [Doxa](https://github.com/brandonmpetty/Doxa) | CC0 | 局部阈值算法对照，Sauvola 的窗口 / k 取值依据 |
+| [jsfeat](https://github.com/inspirit/jsfeat) | MIT | 纯 JS 的 Sobel / 积分图 / 单应求解写法 |
+| [image-js](https://github.com/image-js/image-js) | MIT | 连通域标记与凸包实现细节 |
+| [glfx.js](https://github.com/evanw/glfx.js) | MIT | 光照归一化（大半径模糊后除法）的参数手感 |
+| [OpenNoteScanner](https://github.com/ctodobom/OpenNoteScanner) | GPL-3.0 | 移动端拍文档的交互（四角拖动、滤镜档位） |
+| [opencv](https://github.com/opencv/opencv) | Apache-2.0 | 算法定义与参数区间；opencv.js 是 wasm，不引 |
+| [jpeg-js](https://github.com/eugeneware/jpeg-js) | BSD-2 | JPEG 嵌进 PDF（DCTDecode）的字节结构 |
+| [pdf-lib](https://github.com/Hopding/pdf-lib) · [jsPDF](https://github.com/parallax/jsPDF) | MIT | PDF 结构（xref 20 字节一条、MediaBox）；两库解包后 19MB/30MB，单文件拓展不划算，于是手写 |
+
+水印 / 手写去除的开源项目（IOPaint 这类）基本都要深度学习权重，WebView 里没有 wasm 与
+模型，用不了——所以这里只做**按颜色**的彩色笔迹 / 彩色水印，界面文案也据此据实描述。
+
+## 权限
+
+* `files`：导出 PDF / JPG 走系统「保存到」；
+* `camera`：拉起系统相机拍一张（照片不落盘、不进相册，回传后立即删除）；
+* `storage`：记住上次用的滤镜与开关。
+
+## 能力边界
+
+* 只认**彩色**的笔迹与水印；黑、灰笔迹和灰度水印与印刷体无法区分，只能靠「提亮纸面」或「黑白」弱化。
+* 纸角被阴影完全糊掉且四条边也没有共线信息时，自动识别会退回整幅，需要手动拖四角。
+* 单文件 8MB 上限来自宿主 `files.save`：多页 PDF 会先降质、再降分辨率，仍超限就提示删页。
+* 需要 App ≥ 1.48.6-dev.2（`ctx.camera` 是这一版新增的拍照接口）。

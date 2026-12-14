@@ -1,0 +1,2275 @@
+// 扫描件：内置 Cordis 拓展。拍照 / 相册选图 → 自动找纸张四角 → 透视校正 → 去阴影 /
+// 去彩色水印 / 去彩色笔迹 → 多页导出 PDF 或 JPG。
+//
+// 文件分两半：上半是纯函数（只吃 {data,width,height} 普通对象，不碰 window / document），
+// 供 Node 冒烟测试直接 import；下半是 Cordis 插件与界面，只在 apply 之后才碰 DOM。
+//
+// 能力边界（界面文案同样据实写）：只认「彩色」的笔迹与水印；黑、灰笔迹与灰度水印无法
+// 与印刷体区分，只能靠提亮纸面或二值化弱化。
+
+// 处理与导出的长边上限：手机内存与 8MB 单文件上限都靠它兜住。
+const MAX_SIDE = 1600;
+// 预览长边：改参数要能立刻看到结果，所以预览一律降采样。
+const PREVIEW_SIDE = 880;
+// 拖动四角时的预览长边：跟手优先。
+const PREVIEW_FAST = 460;
+// 宿主 files.save 的单文件上限（packages/plugin_ext/lib/ext_files.dart）。
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+// A4（pt，72dpi）。0 页边距：图按等比铺满内容框。
+const A4_W = 595.28;
+const A4_H = 841.89;
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+const FILTERS = [
+  { value: 'none', label: '原色' },
+  { value: 'enhance', label: '增强' },
+  { value: 'bw', label: '黑白' },
+  { value: 'ink', label: '去彩笔' },
+];
+// ==================== 纯函数：基础 ====================
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function makeImage(width, height) {
+  return { data: new Uint8ClampedArray(width * height * 4), width: width, height: height };
+}
+
+function copyImage(img) {
+  const out = makeImage(img.width, img.height);
+  out.data.set(img.data);
+  return out;
+}
+
+function grayImage(img) {
+  const d = img.data;
+  const n = img.width * img.height;
+  const out = new Float32Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    out[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  }
+  return out;
+}
+
+function sobelMagnitude(gray, width, height) {
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const ym = y > 0 ? -width : 0;
+    const yp = y < height - 1 ? width : 0;
+    for (let x = 0; x < width; x++) {
+      const xm = x > 0 ? -1 : 0;
+      const xp = x < width - 1 ? 1 : 0;
+      const i = y * width + x;
+      const tl = gray[i + ym + xm];
+      const tc = gray[i + ym];
+      const tr = gray[i + ym + xp];
+      const ml = gray[i + xm];
+      const mr = gray[i + xp];
+      const bl = gray[i + yp + xm];
+      const bc = gray[i + yp];
+      const br = gray[i + yp + xp];
+      const gx = tr + 2 * mr + br - (tl + 2 * ml + bl);
+      const gy = bl + 2 * bc + br - (tl + 2 * tc + tr);
+      out[i] = Math.sqrt(gx * gx + gy * gy);
+    }
+  }
+  return out;
+}
+
+// 大津阈值：对任意 0..255 的数组求前景 / 背景分界。
+function otsuThreshold(values) {
+  const hist = new Float64Array(256);
+  let total = 0;
+  for (let i = 0; i < values.length; i++) {
+    hist[clamp(Math.round(values[i]), 0, 255)] += 1;
+    total += 1;
+  }
+  if (!total) return 128;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0;
+  let wB = 0;
+  let best = 128;
+  let bestVar = -1;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (!wB) continue;
+    const wF = total - wB;
+    if (!wF) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > bestVar) {
+      bestVar = between;
+      best = t;
+    }
+  }
+  return best;
+}
+
+// 直方图求分位 / 中位数：比排序上百万个浮点快得多。
+function percentile(values, ratio) {
+  const hist = new Float64Array(256);
+  for (let i = 0; i < values.length; i++) hist[clamp(Math.round(values[i]), 0, 255)] += 1;
+  const target = Math.max(1, Math.round(values.length * clamp(ratio, 0, 1)));
+  let acc = 0;
+  for (let i = 0; i < 256; i++) {
+    acc += hist[i];
+    if (acc >= target) return i;
+  }
+  return 255;
+}
+
+function medianValue(values) {
+  return percentile(values, 0.5);
+}
+
+// 浮点数组的高分位（Sobel 幅值能到 1442，不能用 0..255 的直方图，会被截断）。
+function percentileFloat(values, ratio) {
+  let max = 0;
+  for (let i = 0; i < values.length; i++) if (values[i] > max) max = values[i];
+  if (!(max > 0)) return 0;
+  const bins = 512;
+  const scale = (bins - 1) / max;
+  const hist = new Float64Array(bins);
+  for (let i = 0; i < values.length; i++) {
+    const b = Math.round(values[i] * scale);
+    hist[b < 0 ? 0 : b >= bins ? bins - 1 : b] += 1;
+  }
+  const target = Math.max(1, Math.round(values.length * clamp(ratio, 0, 1)));
+  let acc = 0;
+  for (let i = 0; i < bins; i++) {
+    acc += hist[i];
+    if (acc >= target) return (i + 0.5) / scale;
+  }
+  return max;
+}
+
+// 积分图盒式模糊：窗口再大也是 O(w*h)，去阴影的照明估计用它。
+function boxBlurIntegral(src, width, height, radius) {
+  const r = Math.max(0, Math.round(radius));
+  if (r < 1 || width < 2 || height < 2) return Float32Array.from(src);
+  const iw = width + 1;
+  const sum = new Float64Array(iw * (height + 1));
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < width; x++) {
+      rowSum += src[y * width + x];
+      sum[(y + 1) * iw + (x + 1)] = sum[y * iw + (x + 1)] + rowSum;
+    }
+  }
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(height - 1, y + r);
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(width - 1, x + r);
+      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const a = (y1 + 1) * iw + (x1 + 1);
+      const b = y0 * iw + (x1 + 1);
+      const c = (y1 + 1) * iw + x0;
+      const e = y0 * iw + x0;
+      out[y * width + x] = (sum[a] - sum[b] - sum[c] + sum[e]) / area;
+    }
+  }
+  return out;
+}
+
+// 双线性采样一张小网格（照明图 / 缩略图都按它放大回原尺寸）。
+function bilinearGrid(grid, gw, gh, x, y) {
+  const fx = clamp(x, 0, gw - 1);
+  const fy = clamp(y, 0, gh - 1);
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(x0 + 1, gw - 1);
+  const y1 = Math.min(y0 + 1, gh - 1);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const top = grid[y0 * gw + x0] * (1 - tx) + grid[y0 * gw + x1] * tx;
+  const bottom = grid[y1 * gw + x0] * (1 - tx) + grid[y1 * gw + x1] * tx;
+  return top * (1 - ty) + bottom * ty;
+}
+
+// 区域平均降采样：只取点会有锯齿，边缘检测会被锯齿骗到。
+function downscaleImage(img, maxSide) {
+  const w = img.width;
+  const h = img.height;
+  const limit = Math.max(1, Math.round(maxSide || Math.max(w, h)));
+  if (Math.max(w, h) <= limit) {
+    if (img.data instanceof Uint8ClampedArray) return { data: img.data, width: w, height: h, shared: true };
+    const copy = makeImage(w, h);
+    copy.data.set(img.data);
+    return copy;
+  }
+  const scale = limit / Math.max(w, h);
+  const outW = Math.max(1, Math.round(w * scale));
+  const outH = Math.max(1, Math.round(h * scale));
+  const out = makeImage(outW, outH);
+  const sx = w / outW;
+  const sy = h / outH;
+  const d = img.data;
+  const o = out.data;
+  for (let y = 0; y < outH; y++) {
+    const y0 = Math.floor(y * sy);
+    const y1 = Math.max(y0 + 1, Math.min(h, Math.floor((y + 1) * sy)));
+    for (let x = 0; x < outW; x++) {
+      const x0 = Math.floor(x * sx);
+      const x1 = Math.max(x0 + 1, Math.min(w, Math.floor((x + 1) * sx)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let yy = y0; yy < y1; yy++) {
+        const row = yy * w;
+        for (let xx = x0; xx < x1; xx++) {
+          const p = (row + xx) * 4;
+          r += d[p];
+          g += d[p + 1];
+          b += d[p + 2];
+          n += 1;
+        }
+      }
+      const q = (y * outW + x) * 4;
+      if (n) {
+        o[q] = r / n;
+        o[q + 1] = g / n;
+        o[q + 2] = b / n;
+      }
+      o[q + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// ==================== 纯函数：几何 / 透视 ====================
+
+// 四点按顺时针排成 左上 → 右上 → 右下 → 左下（屏幕坐标 y 向下）。
+function orderQuad(points) {
+  if (!points || points.length !== 4) return null;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < 4; i++) {
+    cx += points[i][0];
+    cy += points[i][1];
+  }
+  cx /= 4;
+  cy /= 4;
+  const sorted = points.slice().sort(function (a, b) {
+    return Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx);
+  });
+  let start = 0;
+  for (let i = 1; i < 4; i++) {
+    if (sorted[i][0] + sorted[i][1] < sorted[start][0] + sorted[start][1]) start = i;
+  }
+  const out = [];
+  for (let i = 0; i < 4; i++) out.push(sorted[(start + i) % 4].slice());
+  return out;
+}
+
+function quadArea(quad) {
+  if (!quad || quad.length !== 4) return 0;
+  let sum = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i];
+    const b = quad[(i + 1) % 4];
+    sum += a[0] * b[1] - b[0] * a[1];
+  }
+  return Math.abs(sum) / 2;
+}
+
+function pointDist(a, b) {
+  const dx = a[0] - b[0];
+  const dy = a[1] - b[1];
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function quadMinSide(quad) {
+  let min = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const d = pointDist(quad[i], quad[(i + 1) % 4]);
+    if (d < min) min = d;
+  }
+  return min;
+}
+
+// 凹四边形不可能是纸：四个叉积必须同号。
+function isConvexQuad(quad) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i];
+    const b = quad[(i + 1) % 4];
+    const c = quad[(i + 2) % 4];
+    const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cross) < 1e-9) return false;
+    const s = cross > 0 ? 1 : -1;
+    if (!sign) sign = s;
+    else if (s !== sign) return false;
+  }
+  return sign !== 0;
+}
+
+// 近共线 / 太扁的四边形：角点定位已经不可信，交给用户手动拖。
+function quadIsDegenerate(quad) {
+  if (!isConvexQuad(quad)) return true;
+  const ref = quadMinSide(quad) * quadMinSide(quad);
+  if (!(ref > 0)) return true;
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i];
+    const b = quad[(i + 1) % 4];
+    const c = quad[(i + 2) % 4];
+    const cross = Math.abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]));
+    if (cross < ref * 0.06) return true;
+  }
+  return false;
+}
+
+// 四角统一用 0..1 归一化坐标存：预览 / 导出 / 拖动都按同一份值缩放。
+function fullFrameQuad() {
+  return [[0, 0], [1, 0], [1, 1], [0, 1]];
+}
+
+function quadToPixels(quad, width, height) {
+  const q = quad && quad.length === 4 ? quad : fullFrameQuad();
+  return q.map(function (p) {
+    return [clamp(p[0], 0, 1) * width, clamp(p[1], 0, 1) * height];
+  });
+}
+
+// 输出尺寸取对边长度的平均（上+下)/2、(左+右)/2：斜拍时不把字压扁。
+function quadOutputSize(quad) {
+  const q = orderQuad(quad) || fullFrameQuad();
+  const width = (pointDist(q[0], q[1]) + pointDist(q[3], q[2])) / 2;
+  const height = (pointDist(q[0], q[3]) + pointDist(q[1], q[2])) / 2;
+  return { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
+}
+
+// 解 8 个未知数（h33 = 1）。这里直接解 dst→src（逆映射），避免再求逆矩阵。
+// 奇异（退化四边形）返回 null，调用方退回等比缩放。
+function solveHomography(src, dst) {
+  const A = [];
+  const b = [];
+  for (let i = 0; i < 4; i++) {
+    const x = src[i][0];
+    const y = src[i][1];
+    const u = dst[i][0];
+    const v = dst[i][1];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+    b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+    b.push(v);
+  }
+  const n = 8;
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(A[r][col]) > Math.abs(A[pivot][col])) pivot = r;
+    }
+    if (Math.abs(A[pivot][col]) < 1e-9) return null;
+    if (pivot !== col) {
+      const rt = A[pivot];
+      A[pivot] = A[col];
+      A[col] = rt;
+      const bt = b[pivot];
+      b[pivot] = b[col];
+      b[col] = bt;
+    }
+    const pv = A[col][col];
+    for (let c = col; c < n; c++) A[col][c] /= pv;
+    b[col] /= pv;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const f = A[r][col];
+      if (!f) continue;
+      for (let c = col; c < n; c++) A[r][c] -= f * A[col][c];
+      b[r] -= f * b[col];
+    }
+  }
+  return Float64Array.from([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 1]);
+}
+
+// 单应变换 + 双线性采样。quad 是**源图里的像素坐标**，结果铺满 outW×outH。
+function warpPerspective(img, quad, outW, outH) {
+  const w = img.width;
+  const h = img.height;
+  const ow = Math.max(1, Math.round(outW || w));
+  const oh = Math.max(1, Math.round(outH || h));
+  const out = makeImage(ow, oh);
+  const corners = quad && quad.length === 4
+    ? orderQuad(quad)
+    : [[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]];
+  const H = solveHomography([[0, 0], [ow, 0], [ow, oh], [0, oh]], corners);
+  const d = img.data;
+  const o = out.data;
+  const ratioX = w / ow;
+  const ratioY = h / oh;
+  for (let y = 0; y < oh; y++) {
+    const v = y + 0.5;
+    for (let x = 0; x < ow; x++) {
+      const u = x + 0.5;
+      let sx;
+      let sy;
+      if (H) {
+        const den = H[6] * u + H[7] * v + H[8];
+        sx = (H[0] * u + H[1] * v + H[2]) / (den || 1);
+        sy = (H[3] * u + H[4] * v + H[5]) / (den || 1);
+      } else {
+        sx = u * ratioX;
+        sy = v * ratioY;
+      }
+      const fx = clamp(sx - 0.5, 0, w - 1);
+      const fy = clamp(sy - 0.5, 0, h - 1);
+      const x0 = Math.floor(fx);
+      const y0 = Math.floor(fy);
+      const x1 = Math.min(x0 + 1, w - 1);
+      const y1 = Math.min(y0 + 1, h - 1);
+      const tx = fx - x0;
+      const ty = fy - y0;
+      const p00 = (y0 * w + x0) * 4;
+      const p10 = (y0 * w + x1) * 4;
+      const p01 = (y1 * w + x0) * 4;
+      const p11 = (y1 * w + x1) * 4;
+      const q = (y * ow + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const top = d[p00 + c] * (1 - tx) + d[p10 + c] * tx;
+        const bottom = d[p01 + c] * (1 - tx) + d[p11 + c] * tx;
+        o[q + c] = top * (1 - ty) + bottom * ty;
+      }
+      o[q + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// 3x3 最大滤波（可分离）：把 Sobel 出来的细边缘连成片，断口才不会被当成噪声扔掉。
+function dilateMask(mask, width, height, times) {
+  let cur = mask;
+  const passes = Math.max(0, Math.round(times || 0));
+  for (let t = 0; t < passes; t++) {
+    const tmp = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        let v = cur[row + x];
+        if (!v && x > 0 && cur[row + x - 1]) v = 1;
+        if (!v && x < width - 1 && cur[row + x + 1]) v = 1;
+        tmp[row + x] = v;
+      }
+    }
+    const out = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const up = y > 0 ? row - width : -1;
+      const down = y < height - 1 ? row + width : -1;
+      for (let x = 0; x < width; x++) {
+        let v = tmp[row + x];
+        if (!v && up >= 0 && tmp[up + x]) v = 1;
+        if (!v && down >= 0 && tmp[down + x]) v = 1;
+        out[row + x] = v;
+      }
+    }
+    cur = out;
+  }
+  return cur;
+}
+
+// 4 连通域标记：给出每块的像素数与包围盒，由调用方挑选。
+// 挑「包围盒最大」而不是「像素最多」：纸张边缘是一圈细线，像素数可能比正文块还少，
+// 但它的包围盒几乎就是整张纸——正文块再密也只是纸中间的一小块。
+function labelComponents(mask, width, height) {
+  const labels = new Int32Array(width * height);
+  const stack = new Int32Array(width * height);
+  const items = [];
+  let label = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i] || labels[i]) continue;
+    label += 1;
+    let sp = 0;
+    stack[sp++] = i;
+    labels[i] = label;
+    let area = 0;
+    let x0 = width;
+    let y0 = height;
+    let x1 = -1;
+    let y1 = -1;
+    while (sp > 0) {
+      const cur = stack[--sp];
+      area += 1;
+      const x = cur % width;
+      const y = (cur - x) / width;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (x > 0) {
+        const n = cur - 1;
+        if (mask[n] && !labels[n]) { labels[n] = label; stack[sp++] = n; }
+      }
+      if (x < width - 1) {
+        const n = cur + 1;
+        if (mask[n] && !labels[n]) { labels[n] = label; stack[sp++] = n; }
+      }
+      if (y > 0) {
+        const n = cur - width;
+        if (mask[n] && !labels[n]) { labels[n] = label; stack[sp++] = n; }
+      }
+      if (y < height - 1) {
+        const n = cur + width;
+        if (mask[n] && !labels[n]) { labels[n] = label; stack[sp++] = n; }
+      }
+    }
+    items.push({ label: label, area: area, x0: x0, y0: y0, x1: x1, y1: y1 });
+  }
+  return { labels: labels, items: items };
+}
+
+
+// 连通域轮廓点：邻域里有一个背景就算边界，凸包只吃这些点就够了。
+function componentBoundary(mask, width, height) {
+  const pts = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!mask[y * width + x]) continue;
+      const left = x > 0 ? mask[y * width + x - 1] : 0;
+      const right = x < width - 1 ? mask[y * width + x + 1] : 0;
+      const up = y > 0 ? mask[(y - 1) * width + x] : 0;
+      const down = y < height - 1 ? mask[(y + 1) * width + x] : 0;
+      if (!left || !right || !up || !down) pts.push([x, y]);
+    }
+  }
+  return pts;
+}
+
+// 凸包（Andrew monotone chain）。
+function convexHull(points) {
+  if (!points || points.length < 3) return (points || []).slice();
+  const pts = points.slice().sort(function (a, b) {
+    return a[0] - b[0] || a[1] - b[1];
+  });
+  function cross(o, a, b) {
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  }
+  const lower = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function pointSegmentDistance(p, a, b) {
+  const vx = b[0] - a[0];
+  const vy = b[1] - a[1];
+  const len2 = vx * vx + vy * vy;
+  if (!len2) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  const t = clamp(((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / len2, 0, 1);
+  return Math.hypot(p[0] - (a[0] + t * vx), p[1] - (a[1] + t * vy));
+}
+
+// 总体最小二乘直线拟合：返回点法式 n·p = c。
+function fitLineNormal(points) {
+  const n = points.length;
+  if (n < 6) return null;
+  let mx = 0;
+  let my = 0;
+  for (let i = 0; i < n; i++) {
+    mx += points[i][0];
+    my += points[i][1];
+  }
+  mx /= n;
+  my /= n;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = points[i][0] - mx;
+    const dy = points[i][1] - my;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+  if (sxx + syy < 1e-6) return null;
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const nx = -Math.sin(theta);
+  const ny = Math.cos(theta);
+  return { nx: nx, ny: ny, c: nx * mx + ny * my };
+}
+
+function intersectLines(l1, l2) {
+  const det = l1.nx * l2.ny - l1.ny * l2.nx;
+  if (Math.abs(det) < 1e-6) return null;
+  return [
+    (l1.c * l2.ny - l1.ny * l2.c) / det,
+    (l1.nx * l2.c - l1.c * l2.nx) / det,
+  ];
+}
+
+// 纸角常被阴影 / 反光糊掉（那一段边缘点根本不存在），极值点会往内缩；
+// 但四条边上的点是完整的，所以按「离哪条边最近」分组拟合四条直线，再两两求交把角找回来。
+// 拟合失败（点数不够 / 平行 / 结果不合法）返回 null，交给调用方用极值点。
+function fitQuadFromLines(points, quad) {
+  const groups = [[], [], [], []];
+  const near = Math.max(3, Math.round(quadMinSide(quad) * 0.02));
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    let best = -1;
+    let bestDist = Infinity;
+    for (let s = 0; s < 4; s++) {
+      const d = pointSegmentDistance(pt, quad[s], quad[(s + 1) % 4]);
+      if (d < bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    if (best >= 0 && bestDist <= near) groups[best].push(pt);
+  }
+  const lines = [];
+  for (let s = 0; s < 4; s++) {
+    const line = fitLineNormal(groups[s]);
+    if (!line) return null;
+    lines.push(line);
+  }
+  const corners = [];
+  for (let i = 0; i < 4; i++) {
+    const pt = intersectLines(lines[(i + 3) % 4], lines[i]);
+    if (!pt) return null;
+    corners.push(pt);
+  }
+  const ordered = orderQuad(corners);
+  if (!ordered || !isConvexQuad(ordered)) return null;
+  if (quadMinSide(ordered) < quadMinSide(quad) * 0.6) return null;
+  return ordered;
+}
+// 面积最大化微调：极值点常落在纸张边缘的某一段上，往邻域里找一个让四边形面积更大的点，
+// 两轮就基本贴到真正的角上（约束：必须仍然是凸四边形）。
+function refineQuad(quad, points, radius, rounds) {
+  let cur = quad.map(function (p) { return p.slice(); });
+  const total = Math.max(1, Math.round(rounds || 1));
+  for (let round = 0; round < total; round++) {
+    let improved = false;
+    for (let c = 0; c < 4; c++) {
+      const base = cur[c];
+      let bestPoint = base;
+      let bestArea = quadArea(cur);
+      for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        if (Math.abs(p[0] - base[0]) > radius) continue;
+        if (Math.abs(p[1] - base[1]) > radius) continue;
+        const trial = [cur[0], cur[1], cur[2], cur[3]];
+        trial[c] = p;
+        if (!isConvexQuad(trial)) continue;
+        const area = quadArea(trial);
+        if (area > bestArea + 1e-6) {
+          bestArea = area;
+          bestPoint = p;
+        }
+      }
+      if (bestPoint !== base) {
+        cur[c] = bestPoint;
+        improved = true;
+      }
+    }
+    if (!improved) break;
+  }
+  return cur;
+}
+
+// 找纸张四角：400px 降采样 → 灰度 → Sobel → 大津 → 膨胀×2 → 最大 4 连通域
+// → 凸包 → 四个极值角 → 两轮面积最大化微调。判不出来就退回整幅，让用户手动拖。
+function detectQuad(img, options) {
+  const opt = options || {};
+  const fullW = img.width;
+  const fullH = img.height;
+  const limit = Math.max(64, Math.round(opt.maxSide || 400));
+  const small = downscaleImage(img, limit);
+  const sw = small.width;
+  const sh = small.height;
+  if (sw < 16 || sh < 16) return { quad: fullFrameQuad(), detected: false, score: 0 };
+  const gray = grayImage(small);
+  const mag = sobelMagnitude(gray, sw, sh);
+  // Sobel 幅值能上千，先按 99.5% 分位归一到 0..255，大津才有意义
+  const top = Math.max(1, percentileFloat(mag, 0.995));
+  const mag8 = new Uint8ClampedArray(mag.length);
+  for (let i = 0; i < mag.length; i++) mag8[i] = (mag[i] / top) * 255;
+  // 大津会把阈值压在「正文那种高反差边缘」之上，浅色纸边就被整条筛掉了；
+  // 所以再与 99 分位的 25% 取小者：宁可多留噪点，后面还有连通域面积过滤兜着。
+  const otsu = otsuThreshold(mag8);
+  const otsuRaw = (otsu / 255) * top;
+  const p99 = Math.max(1, percentileFloat(mag, 0.99));
+  const thr = Math.max(
+    opt.minEdge == null ? 12 : opt.minEdge,
+    Math.min(otsuRaw, Math.max(12, p99 * 0.25)),
+  );
+  const raw = new Uint8Array(mag.length);
+  for (let i = 0; i < raw.length; i++) raw[i] = mag[i] >= thr ? 1 : 0;  // thr 是原始幅值，不是归一化后的 0..255
+  const grown = dilateMask(raw, sw, sh, 2);
+  const fallback = { quad: fullFrameQuad(), detected: false, score: 0 };
+  const labeled = labelComponents(grown, sw, sh);
+  // 纸边常被正文 / 笔迹的高反差边缘切成好几段，只挑「最大的一块」会挑到正文块；
+  // 这里先按像素数过滤掉零碎噪点，再把剩下的边缘合起来求凸包。
+  const minPixels = sw * sh * 0.002;
+  const keptLabel = new Uint8Array(labeled.items.length + 1);
+  let keptCount = 0;
+  for (let i = 0; i < labeled.items.length; i++) {
+    const item = labeled.items[i];
+    if (item.area < minPixels) continue;
+    keptLabel[item.label] = 1;
+    keptCount += 1;
+  }
+  if (!keptCount) return fallback;
+  const keep = new Uint8Array(sw * sh);
+  for (let i = 0; i < labeled.labels.length; i++) {
+    const l = labeled.labels[i];
+    if (l && keptLabel[l]) keep[i] = 1;
+  }
+  const boundary = componentBoundary(keep, sw, sh);
+  const hull = convexHull(boundary);
+  if (hull.length < 4) return fallback;
+  let tl = null;
+  let tr = null;
+  let br = null;
+  let bl = null;
+  let minS = Infinity;
+  let maxS = -Infinity;
+  let minD = Infinity;
+  let maxD = -Infinity;
+  for (let i = 0; i < hull.length; i++) {
+    const p = hull[i];
+    const s = p[0] + p[1];
+    const d = p[0] - p[1];
+    if (s < minS) { minS = s; tl = p; }
+    if (s > maxS) { maxS = s; br = p; }
+    if (d > maxD) { maxD = d; tr = p; }
+    if (d < minD) { minD = d; bl = p; }
+  }
+  if (!tl || !tr || !br || !bl) return fallback;
+  let quad = orderQuad([tl, tr, br, bl]);
+  if (!quad || !isConvexQuad(quad)) return fallback;
+  const radius = Math.max(4, Math.round(Math.min(sw, sh) * 0.04));
+  quad = refineQuad(quad, boundary, radius, 2);
+  const fitted = fitQuadFromLines(boundary, quad);
+  if (fitted) quad = refineQuad(fitted, boundary, radius, 2);
+  const kx = fullW / sw;
+  const ky = fullH / sh;
+  const full = quad.map(function (p) { return [p[0] * kx, p[1] * ky]; });
+  const coverage = quadArea(full) / (fullW * fullH);
+  const minArea = opt.minArea == null ? 0.15 : opt.minArea;
+  if (coverage < minArea || coverage > 1.04) return fallback;
+  if (quadMinSide(full) < Math.min(fullW, fullH) * 0.18) return fallback;
+  if (quadIsDegenerate(full)) return fallback;
+  const norm = full.map(function (p) {
+    return [clamp(p[0] / fullW, 0, 1), clamp(p[1] / fullH, 0, 1)];
+  });
+  return { quad: norm, detected: true, score: coverage };
+}
+
+// ==================== 纯函数：去阴影 / 滤镜 ====================
+
+// 去阴影 = 照明除法：1/4 降采样 + 积分图盒模糊当照明图，逐像素乘 gain = target / illum。
+// 渐晕 / 手影是低频的，被除掉了；文字是高频的，形状不动。
+// 三通道同乘一个 gain → 色度比例不变；gain 夹在 0.45–3.2，防止把黑字放大成噪点。
+function removeShadow(img, options) {
+  const opt = options || {};
+  const w = img.width;
+  const h = img.height;
+  const gray = grayImage(img);
+  const dw = Math.max(4, Math.round(w / 4));
+  const dh = Math.max(4, Math.round(h / 4));
+  const small = new Float32Array(dw * dh);
+  const sx = w / dw;
+  const sy = h / dh;
+  for (let y = 0; y < dh; y++) {
+    const y0 = Math.floor(y * sy);
+    const y1 = Math.min(h, Math.max(y0 + 1, Math.floor((y + 1) * sy)));
+    for (let x = 0; x < dw; x++) {
+      const x0 = Math.floor(x * sx);
+      const x1 = Math.min(w, Math.max(x0 + 1, Math.floor((x + 1) * sx)));
+      let sum = 0;
+      let n = 0;
+      for (let yy = y0; yy < y1; yy++) {
+        const row = yy * w;
+        for (let xx = x0; xx < x1; xx++) {
+          sum += gray[row + xx];
+          n += 1;
+        }
+      }
+      small[y * dw + x] = n ? sum / n : 0;
+    }
+  }
+  const radius = Math.max(1, Math.round(Math.min(dw, dh) * 0.1));
+  const illum = boxBlurIntegral(small, dw, dh, radius);
+  const target = Math.max(1, medianValue(illum));
+  const loGain = opt.minGain == null ? 0.45 : opt.minGain;
+  const hiGain = opt.maxGain == null ? 3.2 : opt.maxGain;
+  const out = makeImage(w, h);
+  const d = img.data;
+  const o = out.data;
+  const gx = dw / w;
+  const gy = dh / h;
+  for (let y = 0; y < h; y++) {
+    const syf = (y + 0.5) * gy - 0.5;
+    for (let x = 0; x < w; x++) {
+      const sxf = (x + 0.5) * gx - 0.5;
+      const light = bilinearGrid(illum, dw, dh, sxf, syf);
+      const gain = clamp(target / Math.max(light, 1), loGain, hiGain);
+      const p = (y * w + x) * 4;
+      o[p] = d[p] * gain;
+      o[p + 1] = d[p + 1] * gain;
+      o[p + 2] = d[p + 2] * gain;
+      o[p + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// 增强：按 2% / 98% 分位拉对比度（查表，避免逐像素乘除），再抬一点饱和度。
+function enhanceImage(img, options) {
+  const opt = options || {};
+  const w = img.width;
+  const h = img.height;
+  const gray = grayImage(img);
+  const lo = percentile(gray, 0.02);
+  const hi = percentile(gray, 0.98);
+  const span = Math.max(24, hi - lo);
+  const gamma = opt.gamma == null ? 1 : opt.gamma;
+  const sat = opt.saturation == null ? 1.1 : opt.saturation;
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) {
+    const t = clamp((v - lo) / span, 0, 1);
+    lut[v] = Math.round(255 * Math.pow(t, gamma));
+  }
+  const out = makeImage(w, h);
+  const d = img.data;
+  const o = out.data;
+  for (let p = 0; p < d.length; p += 4) {
+    const r = d[p];
+    const g = d[p + 1];
+    const b = d[p + 2];
+    const y = 0.299 * r + 0.587 * g + 0.114 * b;
+    const k = lut[y | 0] / Math.max(y, 1);
+    const nr = r * k;
+    const ng = g * k;
+    const nb = b * k;
+    const l = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+    o[p] = l + (nr - l) * sat;
+    o[p + 1] = l + (ng - l) * sat;
+    o[p + 2] = l + (nb - l) * sat;
+    o[p + 3] = 255;
+  }
+  return out;
+}
+
+// Sauvola 局部二值化：Int32 积分图拿窗口和（1600×1200×255 仍在 int32 内），
+// 平方和用 Float64 防溢出。局部标准差 < flatStd 的平坦区直接判背景，白纸不会出噪点。
+function sauvolaBinarize(img, options) {
+  const opt = options || {};
+  const w = img.width;
+  const h = img.height;
+  const gray = grayImage(img);
+  const base = (opt.window || 25) * (Math.max(w, h) / 1400);
+  let win = Math.max(5, Math.round(base));
+  if (win % 2 === 0) win += 1;
+  const k = opt.k == null ? 0.24 : opt.k;
+  const R = opt.r == null ? 128 : opt.r;
+  const flatStd = opt.flatStd == null ? 6 : opt.flatStd;
+  const iw = w + 1;
+  const sum = new Int32Array(iw * (h + 1));
+  const sum2 = new Float64Array(iw * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    let rowSum2 = 0;
+    for (let x = 0; x < w; x++) {
+      const v = gray[y * w + x];
+      rowSum += v;
+      rowSum2 += v * v;
+      const idx = (y + 1) * iw + (x + 1);
+      sum[idx] = sum[idx - iw] + rowSum;
+      sum2[idx] = sum2[idx - iw] + rowSum2;
+    }
+  }
+  const out = makeImage(w, h);
+  const o = out.data;
+  const half = (win - 1) >> 1;
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - half);
+    const y1 = Math.min(h - 1, y + half);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - half);
+      const x1 = Math.min(w - 1, x + half);
+      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const a = (y1 + 1) * iw + (x1 + 1);
+      const b = y0 * iw + (x1 + 1);
+      const c = (y1 + 1) * iw + x0;
+      const e = y0 * iw + x0;
+      const s = sum[a] - sum[b] - sum[c] + sum[e];
+      const s2 = sum2[a] - sum2[b] - sum2[c] + sum2[e];
+      const mean = s / area;
+      const variance = Math.max(0, s2 / area - mean * mean);
+      const std = Math.sqrt(variance);
+      let v;
+      if (std < flatStd) {
+        v = 255;
+      } else {
+        const t = mean * (1 + k * (std / R - 1));
+        v = gray[y * w + x] > t ? 255 : 0;
+      }
+      const p = (y * w + x) * 4;
+      o[p] = v;
+      o[p + 1] = v;
+      o[p + 2] = v;
+      o[p + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// 逐像素循环里别分配对象：hsvInto 写进调用方给的数组。
+function hsvInto(r, g, b, out) {
+  const rr = r / 255;
+  const gg = g / 255;
+  const bb = b / 255;
+  const max = rr > gg ? (rr > bb ? rr : bb) : gg > bb ? gg : bb;
+  const min = rr < gg ? (rr < bb ? rr : bb) : gg < bb ? gg : bb;
+  const delta = max - min;
+  let hh = 0;
+  if (delta > 1e-6) {
+    if (max === rr) hh = ((gg - bb) / delta) % 6;
+    else if (max === gg) hh = (bb - rr) / delta + 2;
+    else hh = (rr - gg) / delta + 4;
+    hh *= 60;
+    if (hh < 0) hh += 360;
+  }
+  out[0] = hh;
+  out[1] = max <= 1e-6 ? 0 : delta / max;
+  out[2] = max;
+  return out;
+}
+
+// S8 = 饱和度 × 255（(V − min(R,G,B)) / V × 255）：比 HSV 的 s 好设阈值。
+function sat8Of(r, g, b) {
+  const max = r > g ? (r > b ? r : b) : g > b ? g : b;
+  if (max <= 0) return 0;
+  const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+  return ((max - min) * 255) / max;
+}
+
+function rgbToHsv(r, g, b) {
+  const s = hsvInto(r, g, b, [0, 0, 0]);
+  return { r: r, g: g, b: b, h: s[0], s: s[1], v: s[2] };
+}
+
+function hueDistance(a, b) {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+// 取色：点周围 9x9 里够鲜艳的像素取色相中位数（单点容易被 JPEG 噪点带跑），
+// 返回的 s / v 用这些像素的平均 RGB 复算。
+function pickColorAt(img, x, y, radius) {
+  const r = radius == null ? 4 : Math.max(0, Math.round(radius));
+  const cx = clamp(Math.round(x), 0, img.width - 1);
+  const cy = clamp(Math.round(y), 0, img.height - 1);
+  const hues = [];
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  for (let yy = Math.max(0, cy - r); yy <= Math.min(img.height - 1, cy + r); yy++) {
+    for (let xx = Math.max(0, cx - r); xx <= Math.min(img.width - 1, cx + r); xx++) {
+      const p = (yy * img.width + xx) * 4;
+      const pr = img.data[p];
+      const pg = img.data[p + 1];
+      const pb = img.data[p + 2];
+      if (sat8Of(pr, pg, pb) < 48) continue;
+      const hsv = hsvInto(pr, pg, pb, [0, 0, 0]);
+      hues.push(hsv[0]);
+      sr += pr;
+      sg += pg;
+      sb += pb;
+    }
+  }
+  if (!hues.length) {
+    const p = (cy * img.width + cx) * 4;
+    const c = rgbToHsv(img.data[p], img.data[p + 1], img.data[p + 2]);
+    c.x = cx;
+    c.y = cy;
+    c.picked = false;
+    return c;
+  }
+  hues.sort(function (a, b) { return a - b; });
+  const hue = hues[hues.length >> 1];
+  const avg = rgbToHsv(sr / hues.length, sg / hues.length, sb / hues.length);
+  return {
+    r: Math.round(sr / hues.length),
+    g: Math.round(sg / hues.length),
+    b: Math.round(sb / hues.length),
+    h: hue,
+    s: avg.s,
+    v: avg.v,
+    x: cx,
+    y: cy,
+    picked: true,
+  };
+}
+
+// 去彩色笔迹 / 去彩色水印（同一套算法，只有无 hue 参数在区分）：
+// 1) 保护掩码：V < 80 且 S8 < 60 的近黑印刷体不动，再外扩 1px 吃掉 JPEG 色度晕；
+// 2) 软 alpha = clamp((S8 − 48) / (96 − 48))，按 alpha 往白混，边缘不会出硬边；
+// 3) 给了 hue 时只处理 ±hueTol 度以内的色相（点选取色去水印）。
+function removeColorInk(img, options) {
+  const opt = options || {};
+  const w = img.width;
+  const h = img.height;
+  const hue = opt.hue == null ? null : opt.hue;
+  const hueTol = opt.hueTol == null ? 18 : opt.hueTol;
+  const satLow = opt.satLow == null ? 48 : opt.satLow;
+  const satHigh = opt.satHigh == null ? 96 : opt.satHigh;
+  const protectV = opt.protectV == null ? 80 : opt.protectV;
+  const protectS = opt.protectS == null ? 60 : opt.protectS;
+  const protect = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    const rr = img.data[p];
+    const gg = img.data[p + 1];
+    const bb = img.data[p + 2];
+    const max = rr > gg ? (rr > bb ? rr : bb) : gg > bb ? gg : bb;
+    if (max < protectV && sat8Of(rr, gg, bb) < protectS) protect[i] = 1;
+  }
+  const guard = dilateMask(protect, w, h, 1);
+  const out = copyImage(img);
+  const o = out.data;
+  const scratch = [0, 0, 0];
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    if (guard[i]) continue;
+    const s8 = sat8Of(o[p], o[p + 1], o[p + 2]);
+    if (s8 <= satLow) continue;
+    if (hue != null) {
+      hsvInto(o[p], o[p + 1], o[p + 2], scratch);
+      if (hueDistance(scratch[0], hue) > hueTol) continue;
+    }
+    const alpha = clamp((s8 - satLow) / Math.max(1, satHigh - satLow), 0, 1);
+    o[p] += (255 - o[p]) * alpha;
+    o[p + 1] += (255 - o[p + 1]) * alpha;
+    o[p + 2] += (255 - o[p + 2]) * alpha;
+  }
+  return out;
+}
+
+// 提亮纸面：低饱和、中亮度的像素往白推。浅灰水印会一起变淡，浅灰文字也会变淡
+// ——所以界面文案只承诺「提亮纸面」，不承诺去水印。
+function brightenPaper(img, options) {
+  const opt = options || {};
+  const floor = opt.floor == null ? 132 : opt.floor;
+  const ceil = opt.ceil == null ? 232 : opt.ceil;
+  const satMax = opt.satMax == null ? 0.22 : opt.satMax;
+  const amount = opt.amount == null ? 0.9 : opt.amount;
+  const out = copyImage(img);
+  const o = out.data;
+  const scratch = [0, 0, 0];
+  for (let p = 0; p < o.length; p += 4) {
+    hsvInto(o[p], o[p + 1], o[p + 2], scratch);
+    if (scratch[1] > satMax) continue;
+    const v = scratch[2] * 255;
+    if (v < floor || v > ceil) continue;
+    const k = clamp((v - floor) / (ceil - floor), 0, 1) * amount;
+    o[p] += (255 - o[p]) * k;
+    o[p + 1] += (255 - o[p + 1]) * k;
+    o[p + 2] += (255 - o[p + 2]) * k;
+  }
+  return out;
+}
+
+// 滤镜链。注意去水印排在二值化**之前**：黑白滤镜会丢掉颜色信息。
+function applyFilter(img, filter) {
+  if (filter === 'bw') return sauvolaBinarize(img, {});
+  if (filter === 'ink') return removeColorInk(enhanceImage(img, {}), {});
+  if (filter === 'enhance') return enhanceImage(img, {});
+  return img;
+}
+
+// ==================== 纯函数：base64 / PDF ====================
+
+function decodeBase64ToBytes(text) {
+  const clean = String(text || '').replace(/[^A-Za-z0-9+/]/g, '');
+  const out = new Uint8Array((clean.length * 3) >> 2);
+  let o = 0;
+  let buffer = 0;
+  let bits = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const idx = B64.indexOf(clean[i]);
+    if (idx < 0) continue;
+    buffer = (buffer << 6) | idx;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[o++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return o === out.length ? out : out.subarray(0, o);
+}
+
+// 手写 base64：不依赖 btoa，Node 与 WebView 行为一致。
+function bytesToBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    out += B64[b0 >> 2];
+    out += B64[((b0 & 3) << 4) | (b1 >> 4)];
+    out += has1 ? B64[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+    out += has2 ? B64[b2 & 63] : '=';
+  }
+  return out;
+}
+
+function pad10(n) {
+  let s = String(n);
+  while (s.length < 10) s = '0' + s;
+  return s;
+}
+
+function fmtPt(n) {
+  return String(Math.round(n * 100) / 100);
+}
+
+function toByteArray(jpeg) {
+  if (!jpeg) return new Uint8Array(0);
+  if (jpeg instanceof Uint8Array) return jpeg;
+  if (Array.isArray(jpeg)) return Uint8Array.from(jpeg);
+  if (typeof jpeg === 'string') return decodeBase64ToBytes(jpeg);
+  return new Uint8Array(0);
+}
+
+// 手写最小 PDF：每页一张 JPEG 直嵌（DCTDecode），不引第三方库。
+// xref 每条固定 20 字节，偏移按 Uint8Array 的字节数累加（不是字符串 length）。
+// pageSize:'a4'（默认）固定 A4、图按等比铺满；'fit' 让页面比例跟图走。
+function buildPdf(pages, options) {
+  const opt = options || {};
+  const list = (Array.isArray(pages) ? pages : []).filter(function (p) {
+    return p && p.jpeg && p.width > 0 && p.height > 0;
+  });
+  if (!list.length) throw new Error('PDF 至少需要一页');
+  const ascii = function (s) {
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+    return out;
+  };
+  const chunks = [];
+  let length = 0;
+  function push(bytes) {
+    chunks.push(bytes);
+    length += bytes.length;
+  }
+  function pushStr(s) {
+    push(ascii(s));
+  }
+  const offsets = [];
+  const objCount = 2 + list.length * 3;
+  pushStr('%PDF-1.4\n');
+  push(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+  function startObj(num) {
+    offsets[num] = length;
+    pushStr(num + ' 0 obj\n');
+  }
+  function endObj() {
+    pushStr('endobj\n');
+  }
+  startObj(1);
+  pushStr('<< /Type /Catalog /Pages 2 0 R >>\n');
+  endObj();
+  const layout = list.map(function (page) {
+    const iw = Math.max(1, Math.round(page.width));
+    const ih = Math.max(1, Math.round(page.height));
+    let pw = A4_W;
+    let ph = A4_H;
+    if (opt.pageSize === 'fit') {
+      const scale = (opt.maxPt || 842) / Math.max(iw, ih);
+      pw = iw * scale;
+      ph = ih * scale;
+    }
+    const fit = Math.min(pw / iw, ph / ih);
+    const dw = iw * fit;
+    const dh = ih * fit;
+    return { pw: pw, ph: ph, dw: dw, dh: dh, dx: (pw - dw) / 2, dy: (ph - dh) / 2 };
+  });
+  const kids = [];
+  for (let i = 0; i < list.length; i++) kids.push(3 + i * 3 + ' 0 R');
+  startObj(2);
+  pushStr('<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + list.length + ' >>\n');
+  endObj();
+  for (let i = 0; i < list.length; i++) {
+    const page = list[i];
+    const lay = layout[i];
+    const pageNum = 3 + i * 3;
+    const contentNum = pageNum + 1;
+    const imageNum = pageNum + 2;
+    startObj(pageNum);
+    pushStr(
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + fmtPt(lay.pw) + ' ' + fmtPt(lay.ph) + ']' +
+        ' /Resources << /XObject << /Im0 ' + imageNum + ' 0 R >> /ProcSet [/PDF /ImageC] >>' +
+        ' /Contents ' + contentNum + ' 0 R >>\n',
+    );
+    endObj();
+    const content =
+      'q\n' + fmtPt(lay.dw) + ' 0 0 ' + fmtPt(lay.dh) + ' ' + fmtPt(lay.dx) + ' ' + fmtPt(lay.dy) +
+      ' cm\n/Im0 Do\nQ\n';
+    startObj(contentNum);
+    pushStr('<< /Length ' + content.length + ' >>\nstream\n');
+    pushStr(content);
+    pushStr('endstream\n');
+    endObj();
+    const jpeg = toByteArray(page.jpeg);
+    startObj(imageNum);
+    pushStr(
+      '<< /Type /XObject /Subtype /Image /Width ' + Math.round(page.width) +
+        ' /Height ' + Math.round(page.height) +
+        ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length +
+        ' >>\nstream\n',
+    );
+    push(jpeg);
+    pushStr('\nendstream\n');
+    endObj();
+  }
+  const xrefAt = length;
+  pushStr('xref\n0 ' + (objCount + 1) + '\n');
+  pushStr('0000000000 65535 f \n');
+  for (let i = 1; i <= objCount; i++) pushStr(pad10(offsets[i]) + ' 00000 n \n');
+  pushStr('trailer\n<< /Size ' + (objCount + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefAt + '\n%%EOF\n');
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], at);
+    at += chunks[i].length;
+  }
+  return out;
+}
+
+// ==================== 插件 ====================
+
+// 预览与导出共用的渲染链：降采样 → 透视校正 → 去阴影 → 去彩色水印 → 提亮纸面 → 滤镜。
+// page 是纯数据（四角 / 开关 / 颜色），所以这条链也只在纯函数里跑。
+function renderPage(page, src, maxSide) {
+  const limit = Math.max(200, Math.round(maxSide || MAX_SIDE));
+  let work = downscaleImage(src, limit);
+  const px = quadToPixels(page.quad, work.width, work.height);
+  const size = quadOutputSize(px);
+  const scale = Math.min(1, limit / Math.max(size.width, size.height));
+  const outW = Math.max(8, Math.round(size.width * scale));
+  const outH = Math.max(8, Math.round(size.height * scale));
+  work = warpPerspective(work, px, outW, outH);
+  if (page.shadow) work = removeShadow(work);
+  if (page.watermark && page.watermark.on && page.watermark.color) {
+    work = removeColorInk(work, { hue: page.watermark.color.h, hueTol: 18 });
+  }
+  if (page.brighten) work = brightenPaper(work);
+  return applyFilter(work, page.filter);
+}
+
+const DocScanPlugin = {
+  name: 'docscan',
+  inject: ['ui', 'files', 'storage'],
+  async apply(ctx) {
+    const K = (ctx.ui && ctx.ui.kit) || (typeof window !== 'undefined' ? window.AntiUI : null);
+    if (!K) {
+      try { ctx.ui.toast('界面组件未加载'); } catch (_) {}
+      return;
+    }
+    const ui = ctx.ui;
+    const state = {
+      pages: [],
+      nextId: 1,
+      busy: 0,
+      prefs: { filter: 'enhance', shadow: true, brighten: false },
+    };
+    // 同一页可能被预览与导出反复解码：留最近几页的像素，别每次都重解 JPEG。
+    const srcCache = new Map();
+
+    function toast(text) {
+      try { ui.toast(String(text)); } catch (_) {}
+    }
+
+    function toastError(where, e) {
+      const detail = e && (e.message || e.toString) ? e.message || String(e) : String(e || '未知错误');
+      toast(where + '：' + detail);
+      try { console.warn('[docscan]', where, e); } catch (_) {}
+    }
+
+    // 让出两帧：加载态要先画出来，重活才不会把界面冻住。
+    function frame() {
+      return new Promise(function (resolve) {
+        try {
+          requestAnimationFrame(function () { setTimeout(resolve, 0); });
+        } catch (_) {
+          setTimeout(resolve, 16);
+        }
+      });
+    }
+
+    function camera() {
+      try {
+        const cam = ctx.camera;
+        if (cam && typeof cam.capture === 'function') return cam;
+      } catch (_) {}
+      try {
+        const reflect = ctx.reflect;
+        if (reflect && typeof reflect.get === 'function') {
+          const cam = reflect.get('camera');
+          if (cam && typeof cam.capture === 'function') return cam;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function canvasOf(width, height) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      const c2d = canvas.getContext('2d', { willReadFrequently: true });
+      if (!c2d) throw new Error('画布不可用');
+      return { canvas: canvas, c2d: c2d };
+    }
+
+    function releaseCanvas(canvas) {
+      try {
+        canvas.width = 1;
+        canvas.height = 1;
+      } catch (_) {}
+    }
+
+    function fitSize(w, h, maxSide) {
+      const scale = Math.min(1, maxSide / Math.max(w, h));
+      return {
+        width: Math.max(1, Math.round(w * scale)),
+        height: Math.max(1, Math.round(h * scale)),
+      };
+    }
+
+    function loadImage(url) {
+      return new Promise(function (resolve, reject) {
+        const img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = function () { reject(new Error('图片解码失败')); };
+        img.src = url;
+      });
+    }
+
+    function imageDataToUrl(img, quality) {
+      const box = canvasOf(img.width, img.height);
+      const id = box.c2d.createImageData(img.width, img.height);
+      id.data.set(img.data);
+      box.c2d.putImageData(id, 0, 0);
+      const url = box.canvas.toDataURL('image/jpeg', quality == null ? 0.82 : quality);
+      releaseCanvas(box.canvas);
+      return url;
+    }
+
+    function encodeJpeg(img, quality) {
+      const url = imageDataToUrl(img, quality);
+      const comma = url.indexOf(',');
+      const base64 = comma >= 0 ? url.slice(comma + 1) : '';
+      return { base64: base64, bytes: decodeBase64ToBytes(base64) };
+    }
+
+    // ---------- 加载态 ----------
+    const overlayLabel = K.el('div', { class: 'ds-overlay-label', text: '处理中' });
+    const overlay = K.el('div', { class: 'ds-overlay' }, [K.spinner(), overlayLabel]);
+    document.body.appendChild(overlay);
+    function showBusy(text) {
+      overlayLabel.textContent = text || '处理中';
+      overlay.classList.add('show');
+    }
+    function hideBusy() {
+      overlay.classList.remove('show');
+    }
+    async function withBusy(label, work) {
+      state.busy += 1;
+      showBusy(label);
+      await frame();
+      try {
+        return await work();
+      } finally {
+        state.busy -= 1;
+        if (!state.busy) hideBusy();
+      }
+    }
+
+    // ---------- 首页 ----------
+    const listBox = K.el('div', { class: 'ds-list' });
+    const summary = K.el('div', { class: 'au-section-title', text: '页面' });
+    const entryBox = K.el('div', { class: 'ds-entry' });
+    const exportPdfBtn = K.button('导出 PDF', { variant: 'primary', block: true, onClick: exportPdf });
+    const exportJpgBtn = K.button('导出图片', { variant: 'soft', block: true, onClick: exportImages });
+    const exportBox = K.el('div', { class: 'ds-export' }, [exportPdfBtn, exportJpgBtn]);
+    const homePage = K.page({
+      title: '扫描件',
+      subtitle: '拍照或选图，自动校正后导出',
+      children: [entryBox, summary, listBox, exportBox],
+    });
+    ctx.ui.root.replaceChildren(homePage);
+
+    // 有没有可用的相机：宿主只在 Android 装了快门才 available()=true，
+    // 探不到就只留「从相册选」，别让用户点下去才吃一句报错。
+    let camReady = false;
+    function renderEntry() {
+      const kids = [];
+      if (camReady) kids.push(K.button('拍照', { variant: 'primary', block: true, onClick: capture }));
+      kids.push(K.button('从相册选', {
+        variant: camReady ? 'soft' : 'primary',
+        block: true,
+        onClick: pickFromGallery,
+      }));
+      entryBox.replaceChildren.apply(entryBox, kids);
+    }
+    async function probeCamera() {
+      const cam = camera();
+      if (!cam) {
+        camReady = false;
+        renderEntry();
+        return;
+      }
+      try {
+        camReady = typeof cam.available === 'function' ? !!(await cam.available()) : true;
+      } catch (_) {
+        camReady = true;  // 探测失败按「有」处理：真拍不了时 capture 会给出人话错误
+      }
+      renderEntry();
+    }
+    renderEntry();
+    probeCamera();
+    // 相机服务可能比 ui 晚一步就绪：稍后再探一次。
+    setTimeout(function () { probeCamera(); }, 1500);
+
+    function filterLabel(value) {
+      for (let i = 0; i < FILTERS.length; i++) if (FILTERS[i].value === value) return FILTERS[i].label;
+      return '原色';
+    }
+
+    function pageDesc(page) {
+      const bits = [page.width + '×' + page.height, filterLabel(page.filter)];
+      if (page.shadow) bits.push('去阴影');
+      if (page.brighten) bits.push('提亮');
+      if (page.watermark && page.watermark.on) bits.push('去彩色水印');
+      return bits.join(' · ');
+    }
+
+    function pageRow(page, index) {
+      const row = K.el('div', { class: 'ds-row', role: 'button', tabindex: '0' }, [
+        K.el('img', {
+          class: 'ds-thumb',
+          src: page.thumb,
+          alt: '第 ' + (index + 1) + ' 页',
+        }),
+        K.el('div', { class: 'au-row-main' }, [
+          K.el('div', { class: 'au-row-title', text: '第 ' + (index + 1) + ' 页' }),
+          K.el('div', { class: 'au-row-desc', text: pageDesc(page) }),
+        ]),
+        K.iconButton('more', {
+          label: '第 ' + (index + 1) + ' 页的更多操作',
+          onClick: function (e) {
+            if (e && e.stopPropagation) e.stopPropagation();
+            openPageMenu(page, index);
+          },
+        }),
+      ]);
+      row.addEventListener('click', function () { openEditor(page); });
+      row.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openEditor(page);
+        }
+      });
+      return row;
+    }
+
+    function renderHome() {
+      listBox.replaceChildren();
+      if (!state.pages.length) {
+        listBox.appendChild(K.empty({
+          icon: 'file',
+          title: '还没有页面',
+          desc: '拍一张或从相册选一张，会自动识别纸张边缘',
+        }));
+      } else {
+        state.pages.forEach(function (page, index) {
+          listBox.appendChild(pageRow(page, index));
+        });
+      }
+      const none = state.pages.length === 0;
+      summary.textContent = none ? '页面' : '页面 ' + state.pages.length + ' 张';
+      exportPdfBtn.disabled = none;
+      exportJpgBtn.disabled = none;
+      const sub = homePage.querySelector('.au-subtitle');
+      if (sub) sub.textContent = none ? '拍照或选图，自动校正后导出' : '共 ' + state.pages.length + ' 页';
+    }
+    renderHome();
+
+    async function openPageMenu(page, index) {
+      const picked = await K.actions({
+        title: '第 ' + (index + 1) + ' 页',
+        items: [
+          { label: '编辑', value: 'edit' },
+          { label: '上移', value: 'up', desc: index === 0 ? '已经在最前' : '' },
+          { label: '下移', value: 'down', desc: index === state.pages.length - 1 ? '已经在最后' : '' },
+          { label: '重新识别四角', value: 'redetect' },
+          { label: '删除', value: 'delete', danger: true },
+        ],
+      });
+      if (!picked) return;
+      if (picked === 'edit') {
+        openEditor(page);
+        return;
+      }
+      if (picked === 'up') {
+        if (index <= 0) return;
+        const prev = state.pages[index - 1];
+        state.pages[index - 1] = page;
+        state.pages[index] = prev;
+        renderHome();
+        return;
+      }
+      if (picked === 'down') {
+        if (index >= state.pages.length - 1) return;
+        const next = state.pages[index + 1];
+        state.pages[index + 1] = page;
+        state.pages[index] = next;
+        renderHome();
+        return;
+      }
+      if (picked === 'redetect') {
+        try {
+          await withBusy('正在重新识别', async function () {
+            const src = await pageSource(page);
+            const found = detectQuad(src, { maxSide: 400 });
+            page.quad = found.quad;
+            toast(found.detected ? '已重新识别四角' : '没找到纸张边缘，先按整幅处理');
+          });
+        } catch (e) {
+          toastError('识别失败', e);
+        }
+        return;
+      }
+      if (picked === 'delete') {
+        const ok = await K.confirm({
+          title: '删除这一页？',
+          text: '只从这次的扫描里删掉，不影响相册里的原图',
+          confirmText: '删除',
+          danger: true,
+        });
+        if (!ok) return;
+        srcCache.delete(page.id);
+        state.pages.splice(index, 1);
+        renderHome();
+      }
+    }
+
+    // ---------- 取像素 / 加页 ----------
+    async function pageSource(page) {
+      const hit = srcCache.get(page.id);
+      if (hit) return hit;
+      const img = await loadImage(page.url);
+      const size = fitSize(img.naturalWidth || img.width, img.naturalHeight || img.height, MAX_SIDE);
+      const box = canvasOf(size.width, size.height);
+      box.c2d.drawImage(img, 0, 0, size.width, size.height);
+      let pixels = null;
+      try {
+        pixels = box.c2d.getImageData(0, 0, size.width, size.height);
+      } catch (e) {
+        releaseCanvas(box.canvas);
+        throw new Error('图片太大，无法处理');
+      }
+      releaseCanvas(box.canvas);
+      const plain = { data: pixels.data, width: pixels.width, height: pixels.height };
+      srcCache.set(page.id, plain);
+      if (srcCache.size > 3) {
+        const oldest = srcCache.keys().next().value;
+        srcCache.delete(oldest);
+      }
+      return plain;
+    }
+
+    async function addFromBase64(base64, mime) {
+      if (!base64) {
+        toast('这张图没有内容');
+        return null;
+      }
+      try {
+        const img = await loadImage('data:' + (mime || 'image/jpeg') + ';base64,' + base64);
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          toast('这张图读不出尺寸');
+          return null;
+        }
+        const size = fitSize(w, h, MAX_SIDE);
+        const box = canvasOf(size.width, size.height);
+        box.c2d.drawImage(img, 0, 0, size.width, size.height);
+        let pixels = null;
+        try {
+          pixels = box.c2d.getImageData(0, 0, size.width, size.height);
+        } catch (e) {
+          releaseCanvas(box.canvas);
+          toast('照片太大，这个机型的画布放不下');
+          return null;
+        }
+        const url = box.canvas.toDataURL('image/jpeg', 0.92);
+        releaseCanvas(box.canvas);
+        const plain = { data: pixels.data, width: pixels.width, height: pixels.height };
+        const found = detectQuad(plain, { maxSide: 400 });
+        const page = {
+          id: state.nextId++,
+          url: url,
+          width: plain.width,
+          height: plain.height,
+          quad: found.quad,
+          filter: state.prefs.filter,
+          shadow: state.prefs.shadow,
+          brighten: state.prefs.brighten,
+          watermark: { on: false, color: null },
+          thumb: imageDataToUrl(downscaleImage(plain, 200), 0.72),
+        };
+        state.pages.push(page);
+        srcCache.set(page.id, plain);
+        renderHome();
+        if (!found.detected) toast('没识别到纸张边缘，可以进编辑页手动拖四角');
+        return page;
+      } catch (e) {
+        toastError('载入图片失败', e);
+        return null;
+      }
+    }
+
+    async function capture() {
+      const cam = camera();
+      if (!cam) {
+        renderEntry(false);
+        toast('这个版本没有相机接口，请用相册选图');
+        return;
+      }
+      if (state.busy) return;
+      try {
+        // 宿主的 quality 是百分数（40–100），不是 0..1
+        const shot = await cam.capture({ maxSide: MAX_SIDE, quality: 92 });
+        if (!shot) {
+          toast('已取消拍照');
+          return;
+        }
+        const page = await withBusy('正在处理照片', function () {
+          return addFromBase64(shot.base64, shot.mime);
+        });
+        if (page) openEditor(page);
+      } catch (e) {
+        toastError('拍照失败', e);
+      }
+    }
+
+    async function pickFromGallery() {
+      if (state.busy) return;
+      let picked = null;
+      try {
+        picked = await ctx.files.pick({ accept: ['image/*'], multiple: false, encoding: 'base64' });
+      } catch (e) {
+        toastError('选择图片失败', e);
+        return;
+      }
+      const file = picked && picked.files && picked.files[0];
+      if (!file) {
+        toast('已取消选择');
+        return;
+      }
+      if (!file.base64) {
+        toast('这个文件读不出图片内容');
+        return;
+      }
+      const page = await withBusy('正在处理照片', function () {
+        return addFromBase64(file.base64, file.mime);
+      });
+      if (page) openEditor(page);
+    }
+
+    // ---------- 导出 ----------
+    // 超 8MB 时按「先降质、再降分辨率」的顺序重试：降质不会糊字，降分辨率会。
+    const ATTEMPTS = [
+      { quality: 0.82, side: MAX_SIDE },
+      { quality: 0.7, side: MAX_SIDE },
+      { quality: 0.55, side: MAX_SIDE },
+      { quality: 0.7, side: 1200 },
+      { quality: 0.55, side: 1000 },
+    ];
+
+    function stamp() {
+      const d = new Date();
+      function two(n) { return n < 10 ? '0' + n : String(n); }
+      return (
+        d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' +
+        two(d.getHours()) + two(d.getMinutes())
+      );
+    }
+
+    async function exportPdf() {
+      if (!state.pages.length) {
+        toast('还没有页面');
+        return;
+      }
+      if (state.busy) return;
+      const list = state.pages.slice();
+      await withBusy('正在生成 PDF', async function () {
+        try {
+          let bytes = null;
+          for (let attempt = 0; attempt < ATTEMPTS.length; attempt++) {
+            const cfg = ATTEMPTS[attempt];
+            const pages = [];
+            for (let i = 0; i < list.length; i++) {
+              overlayLabel.textContent = '正在处理第 ' + (i + 1) + ' / ' + list.length + ' 页';
+              await frame();
+              try {
+                const src = await pageSource(list[i]);
+                const out = renderPage(list[i], src, cfg.side);
+                const enc = encodeJpeg(out, cfg.quality);
+                pages.push({ jpeg: enc.bytes, width: out.width, height: out.height });
+              } catch (e) {
+                toastError('第 ' + (i + 1) + ' 页处理失败', e);
+                return;
+              }
+            }
+            const built = buildPdf(pages, { pageSize: 'a4' });
+            if (built.length <= MAX_FILE_BYTES * 0.94) {
+              bytes = built;
+              break;
+            }
+            overlayLabel.textContent = '超过 8MB，正在降质重试';
+            await frame();
+          }
+          if (!bytes) {
+            toast('文件仍然超过 8MB，请先删掉几页再导出');
+            return;
+          }
+          overlayLabel.textContent = '正在保存 PDF';
+          await frame();
+          const ok = await ctx.files.save({
+            name: '扫描件-' + stamp() + '.pdf',
+            mime: 'application/pdf',
+            base64: bytesToBase64(bytes),
+          });
+          toast(ok ? '已保存 PDF' : '已取消保存');
+        } catch (e) {
+          toastError('导出 PDF 失败', e);
+        } finally {
+          srcCache.clear();
+        }
+      });
+    }
+
+    async function exportImages() {
+      if (!state.pages.length) {
+        toast('还没有页面');
+        return;
+      }
+      if (state.busy) return;
+      const list = state.pages.slice();
+      await withBusy('正在生成图片', async function () {
+        try {
+          let saved = 0;
+          for (let i = 0; i < list.length; i++) {
+            const page = list[i];
+            let done = false;
+            for (let attempt = 0; attempt < ATTEMPTS.length && !done; attempt++) {
+              const cfg = ATTEMPTS[attempt];
+              overlayLabel.textContent = '正在处理第 ' + (i + 1) + ' / ' + list.length + ' 页';
+              await frame();
+              let enc;
+              let out;
+              try {
+                const src = await pageSource(page);
+                out = renderPage(page, src, cfg.side);
+                enc = encodeJpeg(out, cfg.quality);
+              } catch (e) {
+                toastError('第 ' + (i + 1) + ' 页处理失败', e);
+                return;
+              }
+              if (enc.bytes.length > MAX_FILE_BYTES * 0.94) continue;
+              const seq = i + 1 < 10 ? '0' + (i + 1) : String(i + 1);
+              overlayLabel.textContent = '正在保存第 ' + (i + 1) + ' / ' + list.length + ' 张';
+              await frame();
+              const ok = await ctx.files.save({
+                name: '扫描件-' + seq + '.jpg',
+                mime: 'image/jpeg',
+                base64: enc.base64,
+              });
+              if (!ok) {
+                toast('已取消保存');
+                return;
+              }
+              saved += 1;
+              done = true;
+            }
+            if (!done) toast('第 ' + (i + 1) + ' 页超过 8MB，已跳过');
+          }
+          if (saved) toast('已保存 ' + saved + ' 张图片');
+        } catch (e) {
+          toastError('导出图片失败', e);
+        } finally {
+          srcCache.clear();
+        }
+      });
+    }
+
+    // ---------- 偏好（上次用的滤镜 / 开关，存本机） ----------
+    try {
+      const saved = await ctx.storage.get('prefs');
+      if (saved && typeof saved === 'object') {
+        if (typeof saved.filter === 'string') {
+          for (let i = 0; i < FILTERS.length; i++) {
+            if (FILTERS[i].value === saved.filter) state.prefs.filter = saved.filter;
+          }
+        }
+        if (typeof saved.shadow === 'boolean') state.prefs.shadow = saved.shadow;
+        if (typeof saved.brighten === 'boolean') state.prefs.brighten = saved.brighten;
+      }
+    } catch (_) {}
+
+    let prefsTimer = 0;
+    function savePrefs() {
+      if (prefsTimer) clearTimeout(prefsTimer);
+      prefsTimer = setTimeout(function () {
+        prefsTimer = 0;
+        try {
+          const p = ctx.storage.set('prefs', state.prefs);
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (_) {}
+      }, 400);
+    }
+
+    // ---------- 编辑页 ----------
+    function openEditor(page) {
+      const index = Math.max(0, state.pages.indexOf(page));
+      let disposed = false;
+      let src = null;
+      let preview = null;
+      let picking = false;
+      let dragIndex = -1;
+      let rafId = 0;
+      let dispW = 0;
+      let dispH = 0;
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'ds-canvas';
+      const c2d = canvas.getContext('2d', { willReadFrequently: true });
+
+      const SVGNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(SVGNS, 'svg');
+      svg.setAttribute('class', 'ds-quad');
+      const poly = document.createElementNS(SVGNS, 'polygon');
+      poly.setAttribute('class', 'ds-quad-line');
+      svg.appendChild(poly);
+      const handles = [];
+      for (let i = 0; i < 4; i++) {
+        const hit = document.createElementNS(SVGNS, 'circle');
+        hit.setAttribute('class', 'ds-handle-hit');
+        hit.setAttribute('r', '22');
+        hit.setAttribute('data-i', String(i));
+        const dot = document.createElementNS(SVGNS, 'circle');
+        dot.setAttribute('class', 'ds-handle');
+        dot.setAttribute('r', '8');
+        svg.appendChild(hit);
+        svg.appendChild(dot);
+        handles.push({ hit: hit, dot: dot });
+      }
+
+      const canvasBox = K.el('div', { class: 'ds-canvas-box' }, [canvas, svg]);
+      const hint = K.el('div', { class: 'ds-hint', text: '正在载入…' });
+
+      const seg = K.segmented({
+        items: FILTERS.map(function (f) { return { label: f.label, value: f.value }; }),
+        value: page.filter,
+        onChange: function (i, value) {
+          page.filter = value;
+          state.prefs.filter = value;
+          savePrefs();
+          schedulePreview();
+        },
+      });
+      const filterHint = K.el('div', { class: 'ds-hint', text: '去彩笔只去掉彩色笔迹；黑、灰笔迹与印刷体无法区分' });
+
+      const shadowRow = K.switchRow({
+        title: '去阴影',
+        desc: '压平手影与渐晕，纸面亮度拉匀',
+        checked: page.shadow,
+        onChange: function (v) {
+          page.shadow = v;
+          state.prefs.shadow = v;
+          savePrefs();
+          schedulePreview();
+        },
+      });
+      const brightenRow = K.switchRow({
+        title: '提亮纸面',
+        desc: '把纸底浅灰压成白；浅灰水印会一起变淡，灰字也会变淡',
+        checked: page.brighten,
+        onChange: function (v) {
+          page.brighten = v;
+          state.prefs.brighten = v;
+          savePrefs();
+          schedulePreview();
+        },
+      });
+
+      const swatch = K.el('span', { class: 'ds-swatch' });
+      const pickBtn = K.button('点一下水印颜色', { variant: 'soft', block: true, onClick: togglePicking });
+      const clearBtn = K.button('清除水印色', {
+        variant: 'ghost',
+        block: true,
+        onClick: function () {
+          page.watermark = { on: false, color: null };
+          updateWatermark();
+          schedulePreview();
+        },
+      });
+      const wmRow = K.switchRow({
+        title: '去彩色水印',
+        desc: '只去掉取到色相附近的像素；黑、灰水印请用提亮纸面或黑白',
+        checked: !!(page.watermark && page.watermark.on && page.watermark.color),
+        onChange: function (v) {
+          if (!v) {
+            page.watermark = { on: false, color: null };
+            updateWatermark();
+            schedulePreview();
+            return;
+          }
+          if (!page.watermark || !page.watermark.color) {
+            togglePicking();
+            return;
+          }
+          page.watermark.on = true;
+          updateWatermark();
+          schedulePreview();
+        },
+      });
+
+      const redetectBtn = K.button('重新识别四角', {
+        variant: 'ghost',
+        block: true,
+        onClick: async function () {
+          try {
+            const source = await getSrc();
+            const found = detectQuad(source, { maxSide: 400 });
+            page.quad = found.quad;
+            paintOverlay();
+            schedulePreview();
+            toast(found.detected ? '已重新识别四角' : '没找到纸张边缘，先按整幅处理');
+          } catch (e) {
+            toastError('识别失败', e);
+          }
+        },
+      });
+
+      const body = K.el('div', { class: 'ds-editor' }, [
+        canvasBox,
+        hint,
+        K.card({ tight: true, children: [K.el('div', { class: 'au-stack au-stack--tight' }, [seg, filterHint])] }),
+        K.card({ tight: true, children: [K.el('div', { class: 'ds-switch-box' }, [shadowRow, brightenRow])] }),
+        K.card({
+          title: '去彩色水印',
+          desc: '点按预览取色，只去掉这一种色系',
+          tight: true,
+          children: [
+            K.el('div', { class: 'au-stack au-stack--tight' }, [
+              K.el('div', { class: 'ds-wm-line' }, [swatch, K.el('span', { class: 'ds-wm-text', text: '未取色' })]),
+              wmRow,
+              pickBtn,
+              clearBtn,
+            ]),
+          ],
+        }),
+        redetectBtn,
+      ]);
+
+      const wmText = body.querySelector('.ds-wm-text');
+      const wmInput = wmRow.querySelector('input');
+
+      const stack = ctx.ui.push({
+        onPop: function () {
+          disposed = true;
+          if (rafId) {
+            try { cancelAnimationFrame(rafId); } catch (_) {}
+            rafId = 0;
+          }
+          try { window.removeEventListener('resize', onResize); } catch (_) {}
+          try {
+            if (preview) page.thumb = imageDataToUrl(downscaleImage(preview, 200), 0.72);
+          } catch (_) {}
+          src = null;
+          preview = null;
+          renderHome();
+        },
+      });
+
+      const editorPage = K.page({
+        topbar: K.topbar({
+          title: '第 ' + (index + 1) + ' 页',
+          subtitle: page.width + '×' + page.height,
+          onBack: function () { try { stack.close(); } catch (_) {} },
+          actions: K.button('完成', {
+            class: 'au-btn--sm',
+            onClick: function () { try { stack.close(); } catch (_) {} },
+          }),
+        }),
+        children: [body],
+      });
+      stack.root.appendChild(editorPage);
+
+      function onResize() {
+        layoutOverlay();
+      }
+      window.addEventListener('resize', onResize);
+
+      async function getSrc() {
+        if (!src) src = await pageSource(page);
+        return src;
+      }
+
+      function drawPreview() {
+        if (disposed || !src) return;
+        const limit = dragIndex >= 0 ? PREVIEW_FAST : PREVIEW_SIDE;
+        if (picking) {
+          // 取色时必须看原色：滤镜会把水印颜色提前抹掉
+          let work = downscaleImage(src, limit);
+          const px = quadToPixels(page.quad, work.width, work.height);
+          const size = quadOutputSize(px);
+          const scale = Math.min(1, limit / Math.max(size.width, size.height));
+          const outW = Math.max(8, Math.round(size.width * scale));
+          const outH = Math.max(8, Math.round(size.height * scale));
+          preview = warpPerspective(work, px, outW, outH);
+        } else {
+          preview = renderPage(page, src, limit);
+        }
+        paint(preview);
+      }
+
+      function paint(img) {
+        if (!c2d) {
+          toast('画布不可用');
+          return;
+        }
+        try {
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const id = c2d.createImageData(img.width, img.height);
+          id.data.set(img.data);
+          c2d.putImageData(id, 0, 0);
+        } catch (e) {
+          toastError('预览画布内存不足', e);
+          return;
+        }
+        layoutOverlay();
+      }
+
+      function layoutOverlay() {
+        const rect = canvas.getBoundingClientRect();
+        dispW = rect.width;
+        dispH = rect.height;
+        if (!dispW || !dispH) return;
+        svg.setAttribute('viewBox', '0 0 ' + dispW + ' ' + dispH);
+        svg.style.width = dispW + 'px';
+        svg.style.height = dispH + 'px';
+        paintOverlay();
+      }
+
+      function paintOverlay() {
+        if (!dispW || !dispH) return;
+        const pts = page.quad.map(function (p) {
+          return [clamp(p[0], 0, 1) * dispW, clamp(p[1], 0, 1) * dispH];
+        });
+        poly.setAttribute('points', pts.map(function (p) {
+          return p[0].toFixed(1) + ',' + p[1].toFixed(1);
+        }).join(' '));
+        handles.forEach(function (h, i) {
+          h.hit.setAttribute('cx', pts[i][0].toFixed(1));
+          h.hit.setAttribute('cy', pts[i][1].toFixed(1));
+          h.dot.setAttribute('cx', pts[i][0].toFixed(1));
+          h.dot.setAttribute('cy', pts[i][1].toFixed(1));
+        });
+      }
+
+      function schedulePreview() {
+        if (disposed || rafId) return;
+        rafId = requestAnimationFrame(function () {
+          rafId = 0;
+          if (disposed) return;
+          try {
+            drawPreview();
+          } catch (e) {
+            toastError('预览失败', e);
+          }
+        });
+      }
+
+      function updateWatermark() {
+        const color = page.watermark && page.watermark.color;
+        const on = !!(page.watermark && page.watermark.on && color);
+        if (wmInput) wmInput.checked = on;
+        if (color) {
+          swatch.classList.add('ds-swatch--on');
+          swatch.style.background = 'rgb(' + color.r + ', ' + color.g + ', ' + color.b + ')';
+          if (wmText) wmText.textContent = '已取色 rgb(' + color.r + ', ' + color.g + ', ' + color.b + ')';
+        } else {
+          swatch.classList.remove('ds-swatch--on');
+          swatch.style.background = '';
+          if (wmText) wmText.textContent = '未取色';
+        }
+        clearBtn.disabled = !color;
+        const label = pickBtn.querySelector('span');
+        const text = picking ? '取消取色' : '点一下水印颜色';
+        if (label) label.textContent = text;
+        else pickBtn.textContent = text;
+        hint.textContent = picking ? '点按预览里的水印颜色' : '拖动四角对准纸张边缘';
+      }
+
+      function togglePicking() {
+        picking = !picking;
+        updateWatermark();
+        schedulePreview();
+      }
+
+      svg.addEventListener('pointerdown', function (e) {
+        const target = e.target;
+        const raw = target && target.getAttribute ? target.getAttribute('data-i') : null;
+        const i = raw == null ? -1 : Number(raw);
+        if (!(i >= 0 && i < 4)) return;
+        dragIndex = i;
+        try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+        if (e.preventDefault) e.preventDefault();
+      });
+
+      svg.addEventListener('pointermove', function (e) {
+        if (dragIndex < 0) return;
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const nx = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+        const ny = clamp((e.clientY - rect.top) / rect.height, 0, 1);
+        page.quad[dragIndex] = [nx, ny];
+        paintOverlay();
+        schedulePreview();
+        if (e.preventDefault) e.preventDefault();
+      });
+
+      function endDrag() {
+        if (dragIndex < 0) return;
+        dragIndex = -1;
+        schedulePreview();
+      }
+      svg.addEventListener('pointerup', endDrag);
+      svg.addEventListener('pointercancel', endDrag);
+
+      canvas.addEventListener('click', function (e) {
+        if (!picking || !preview) return;
+        try {
+          const rect = canvas.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          const x = ((e.clientX - rect.left) / rect.width) * preview.width;
+          const y = ((e.clientY - rect.top) / rect.height) * preview.height;
+          const color = pickColorAt(preview, x, y, 4);
+          if (!color.picked || color.v < 0.22 || color.s < 0.2) {
+            toast('这个点没有可去掉的彩色');
+            return;
+          }
+          page.watermark = { on: true, color: color };
+          picking = false;
+          updateWatermark();
+          schedulePreview();
+          toast('已取色 rgb(' + color.r + ', ' + color.g + ', ' + color.b + ')');
+        } catch (err) {
+          toastError('取色失败', err);
+        }
+      });
+
+      updateWatermark();
+      (async function start() {
+        try {
+          await getSrc();
+          if (disposed) return;
+          drawPreview();
+          updateWatermark();
+        } catch (e) {
+          hint.textContent = '这一页载入失败';
+          toastError('打开这一页失败', e);
+        }
+      })();
+    }
+
+    ctx.effect(function () {
+      return function () {
+        try {
+          if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        } catch (_) {}
+        srcCache.clear();
+      };
+    }, 'docscan.cleanup');
+  },
+};
+
+export default DocScanPlugin;
+
+export {
+  MAX_SIDE,
+  A4_W,
+  A4_H,
+  clamp,
+  makeImage,
+  copyImage,
+  grayImage,
+  sobelMagnitude,
+  otsuThreshold,
+  percentile,
+  percentileFloat,
+  medianValue,
+  boxBlurIntegral,
+  bilinearGrid,
+  downscaleImage,
+  orderQuad,
+  quadArea,
+  quadMinSide,
+  isConvexQuad,
+  quadIsDegenerate,
+  fullFrameQuad,
+  quadToPixels,
+  quadOutputSize,
+  solveHomography,
+  warpPerspective,
+  dilateMask,
+  labelComponents,
+  componentBoundary,
+  convexHull,
+  refineQuad,
+  pointSegmentDistance,
+  fitLineNormal,
+  intersectLines,
+  fitQuadFromLines,
+  detectQuad,
+  removeShadow,
+  enhanceImage,
+  sauvolaBinarize,
+  hsvInto,
+  sat8Of,
+  rgbToHsv,
+  hueDistance,
+  pickColorAt,
+  removeColorInk,
+  brightenPaper,
+  applyFilter,
+  decodeBase64ToBytes,
+  bytesToBase64,
+  buildPdf,
+  renderPage,
+};

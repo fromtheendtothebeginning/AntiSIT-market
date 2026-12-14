@@ -55,15 +55,9 @@ final Map<String, String> _gatedServices = {
   'ai': 'ai',
   'voice': 'voice',
   'scan': 'camera',
+  'camera': 'camera',
   'timetable': 'timetable',
   'couple': 'couple',
-};
-
-/// 权限对应的通道方法前缀（`notification` → `notify`，`camera` → `scan`，其余同名）。
-String _servicePrefix(String permission) => switch (permission) {
-  'notification' => 'notify',
-  'camera' => 'scan',
-  _ => permission,
 };
 
 /// 用到了 [service] 服务：`ctx.<service>.` 或裸通道 `antiSIT.call("<前缀>.`)。
@@ -122,7 +116,8 @@ List<String> lintBundle(Map<String, List<int>> files, {required List<String> per
     for (final entry in _gatedServices.entries) {
       final perm = entry.value;
       if (permissions.contains(perm)) continue;
-      if (!_serviceRes(entry.key, _servicePrefix(perm)).hasMatch(text)) continue;
+      // 服务名本身就是裸通道的方法前缀（notify / secrets / camera / scan … 与 ctx.<service> 同名）。
+      if (!_serviceRes(entry.key, entry.key).hasMatch(text)) continue;
       problems.add('$path：用了 ctx.${entry.key} 服务，但 ext.json 没声明 $perm —— '
           '市场装的拓展调用它会被 App 拒绝（"没有声明「${kPermissionLabels[perm] ?? perm}」权限"），'
           '这块功能在手机上直接不可用，请补上 $perm 权限');

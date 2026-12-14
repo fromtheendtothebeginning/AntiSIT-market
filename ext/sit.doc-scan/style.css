@@ -1,0 +1,147 @@
+/* 扫描件：编辑页画布、四角手柄、缩略图。
+   颜色全部走 --antisit-*，不写死深浅色，夜间模式自动跟随宿主色板。 */
+
+.ds-entry { display: flex; gap: 8px; }
+.ds-entry > * { flex: 1 1 0; min-width: 0; }
+
+.ds-export { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.ds-export > * { width: 100%; }
+
+/* ---------- 页面列表 ---------- */
+
+.ds-list { display: flex; flex-direction: column; gap: 8px; }
+
+.ds-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--antisit-border);
+  border-radius: var(--antisit-radius-card, 16px);
+  background: var(--antisit-card);
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(.2, 0, 0, 1);
+}
+
+.ds-row:active { transform: scale(.99); }
+
+.ds-thumb {
+  width: 52px;
+  height: 68px;
+  flex: 0 0 auto;
+  object-fit: cover;
+  border-radius: 10px;
+  background: var(--antisit-card-elevated);
+  border: 1px solid var(--antisit-border);
+}
+
+/* ---------- 编辑页 ---------- */
+
+.ds-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px calc(28px + env(safe-area-inset-bottom));
+}
+
+.ds-canvas-box {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  border-radius: var(--antisit-radius-card, 16px);
+  background: var(--antisit-card-elevated);
+  border: 1px solid var(--antisit-border);
+  overflow: hidden;
+}
+
+.ds-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.ds-quad {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.ds-quad-line {
+  fill: color-mix(in srgb, var(--antisit-accent) 10%, transparent);
+  stroke: var(--antisit-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+
+/* 手柄分两层：透明的大圆只管接手指，实心小圆负责显示 */
+.ds-handle-hit {
+  fill: transparent;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.ds-handle {
+  fill: var(--antisit-card-solid, #fff);
+  stroke: var(--antisit-accent);
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.ds-hint {
+  font-size: 12px;
+  color: var(--antisit-text-muted);
+  line-height: 1.5;
+  padding-left: 2px;
+}
+
+.ds-switch-box { display: flex; flex-direction: column; }
+
+.ds-wm-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.ds-swatch {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1px solid var(--antisit-border-strong);
+  background: transparent;
+}
+
+.ds-swatch--on { border-color: var(--antisit-accent); }
+
+.ds-wm-text {
+  font-size: 12px;
+  color: var(--antisit-text-secondary);
+}
+
+/* ---------- 加载态 ---------- */
+
+.ds-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: color-mix(in srgb, var(--antisit-bg) 76%, transparent);
+}
+
+.ds-overlay.show { display: flex; }
+
+.ds-overlay-label {
+  font-size: 13px;
+  color: var(--antisit-text-secondary);
+}
