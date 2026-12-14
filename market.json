@@ -74,17 +74,17 @@
       "icon": "line:photo_camera",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.doc-scan/1.0.0.zip",
-      "sha256": "47ea94e2fadf167e68dd2e1720ffa4531324fc53e8ec76557890b80ae765f11b",
-      "size": 27259,
+      "zip": "dist/sit.doc-scan/1.0.1.zip",
+      "sha256": "a376d57f044264d05e82b06f650abfa5fe382ff5c1f3ef30e947131c1234933a",
+      "size": 27278,
       "permissions": [
         "files",
         "camera",
         "storage"
       ],
-      "minAppVersion": "1.48.6-dev.2"
+      "minAppVersion": "1.48.6-dev.3"
     },
     {
       "id": "sit.experiment-reminder",
