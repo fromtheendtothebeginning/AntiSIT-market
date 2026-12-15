@@ -45,7 +45,7 @@ App 内置公钥，**验签通过才认目录**，每个 zip 还要对得上目�
 | [`sit.campus-map`](ext/sit.campus-map) | **SIT校园地图**：像素风校园地图（找楼 / 找路 / 周边），web 型条目直接打开站点 | [sitmc.club](https://www.sitmc.club/pixelsit/) · 第三方站点 |
 | [`sit.portal`](ext/sit.portal) | **SIT融合门户**：学校融合门户 / 服务大厅，一网通办；**需要校内网或校园 VPN**（服务器模式下 App 自动走校园隧道） | [portal.sit.edu.cn](https://portal.sit.edu.cn/) · 学校站点 |
 | [`sit.couple-timetable`](ext/sit.couple-timetable) | **情侣课表**：两台手机在同一 Wi-Fi / 热点下直连，6 位码或二维码配对，互看课表、算共同空闲；**不经过服务器** | 原创 |
-| [`sit.doc-scan`](ext/sit.doc-scan) | **扫描件**：拍照或相册选图 → 自动切边 / 四角微调 → 滤镜（原图 / 增强并锐化 / 智能高清 / 增亮 / 去阴影 / 黑白 / 省墨 / 灰度 / 去彩笔）→ 旋转与页面排序 → 多页导出 PDF 或 JPG；纯 JS 在 WebView 里跑，不联网、不用 WASM | 原创（算法与界面参考见 [NOTICE](ext/sit.doc-scan/NOTICE.md)） |
+| [`sit.doc-scan`](ext/sit.doc-scan) | **扫描件**：拍照或相册选图 → 自动切边 / 四角微调（1.4.0 起取景预览实时串流到拓展、拓展侧实时检测并画切边框）→ 滤镜（原图 / 增强并锐化 / 智能高清 / 增亮 / 去阴影 / 黑白 / 省墨 / 灰度 / 去彩笔）→ 旋转与页面排序 → 多页导出 PDF 或 JPG；纯 JS 在 WebView 里跑，不联网、不用 WASM | 原创（算法与界面参考见 [NOTICE](ext/sit.doc-scan/NOTICE.md)） |
 
 2048 与扫雷两个条目是**改编版**：`ext/<id>/NOTICE.md` 写清了上游仓库、锁定的 commit 与改了哪几处
 （换掉 `localStorage`、去外链字体、手机版式、中文文案等），`LICENSE` 随包一起打进 zip

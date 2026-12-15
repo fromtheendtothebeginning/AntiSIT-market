@@ -1,5 +1,10 @@
-// 扫描件：内置 Cordis 拓展。拍照 / 相册选图 → 自动找纸张四角 → 透视校正 → 滤镜 →
+// 扫描件：市场 Cordis 拓展。拍照 / 相册选图 → 自动找纸张四角 → 透视校正 → 滤镜 →
 // 旋转 → 多页导出 PDF 或 JPG。
+//
+// 1.4.0 起：取景实时切边的识别算法搬回拓展——宿主只经 `scan({stream})` 推送摆正后的
+// 灰度 JPEG 预览帧（事件 `camera.frame`），本拓展在 JS 里检测纸张四边形（双起点凸包 +
+// 迭代直线拟合 + 梯度峰亚像素吸附 + 亮度轮廓候选 + 时序稳定）并经 `camera.setGuide` 画回
+// 取景叠层。老宿主没有 setGuide 时不请求串流，自动沿用宿主自己的实现或纯手动取景。
 //
 // 1.3.0 起界面与滤镜体系仿照 CamScanner（扫描全能王）Windows 版 2.1.2 重写：
 // 编辑器底部工具条分「裁剪 / 滤镜 / 旋转 / 页面」，裁剪显示原图 + 四角手柄与
@@ -648,21 +653,37 @@ function intersectLines(l1, l2) {
 // 纸角常被阴影 / 反光糊掉（那一段边缘点根本不存在），极值点会往内缩；
 // 但四条边上的点是完整的，所以按「离哪条边最近」分组拟合四条直线，再两两求交把角找回来。
 // 拟合失败（点数不够 / 平行 / 结果不合法）返回 null，交给调用方用极值点。
-function fitQuadFromLines(points, quad) {
+function fitQuadFromLines(points, quad, bandScale) {
+  // 按「到四条边所在直线的距离」分组（允许投影略超出端点）：纸角被阴影吃掉时初始角点
+  // 会落在边上，线段距离会被端点截断凑不够点；放宽 band（第一轮 0.07，第二轮 0.025）
+  // 能把四条边拉回真实位置，再由直线求交把角找回来。
+  const scale = bandScale == null ? 0.025 : bandScale;
+  const band = Math.max(4, quadMinSide(quad) * scale);
+  const band2 = band * band;
   const groups = [[], [], [], []];
-  const near = Math.max(3, Math.round(quadMinSide(quad) * 0.02));
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
     let best = -1;
     let bestDist = Infinity;
     for (let s = 0; s < 4; s++) {
-      const d = pointSegmentDistance(pt, quad[s], quad[(s + 1) % 4]);
-      if (d < bestDist) {
-        bestDist = d;
+      const a = quad[s];
+      const b = quad[(s + 1) % 4];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 1e-6) continue;
+      const vx = pt[0] - a[0];
+      const vy = pt[1] - a[1];
+      const t = (vx * dx + vy * dy) / len2;
+      if (t < -0.15 || t > 1.15) continue;
+      const cross = dx * vy - dy * vx;
+      const d2 = (cross * cross) / len2;
+      if (d2 < bestDist) {
+        bestDist = d2;
         best = s;
       }
     }
-    if (best >= 0 && bestDist <= near) groups[best].push(pt);
+    if (best >= 0 && bestDist <= band2) groups[best].push(pt);
   }
   const lines = [];
   for (let s = 0; s < 4; s++) {
@@ -934,8 +955,8 @@ function quadIoU(a, b) {
   return union > 1e-9 ? clamp(inter / union, 0, 1) : 0;
 }
 
-// 凸包上的四个极值角（左上 / 右上 / 右下 / 左下），并做凸性检查。
-function hullQuad(hull) {
+// 凸包取四角的两种起点：轴对齐极值（x+y / x-y）+ 最远点对（菱形，纸大幅旋转时也稳）。
+function hullQuadAxis(hull) {
   if (!hull || hull.length < 4) return null;
   let tl = null;
   let tr = null;
@@ -958,6 +979,53 @@ function hullQuad(hull) {
   const quad = orderQuad([tl, tr, br, bl]);
   if (!quad || !isConvexQuad(quad)) return null;
   return quad;
+}
+
+function hullQuadDiamond(hull) {
+  if (!hull || hull.length < 4) return null;
+  let a = 0;
+  let c = 0;
+  let bestD = -1;
+  for (let i = 0; i < hull.length; i++) {
+    for (let j = i + 1; j < hull.length; j++) {
+      const dx = hull[i][0] - hull[j][0];
+      const dy = hull[i][1] - hull[j][1];
+      const d2 = dx * dx + dy * dy;
+      if (d2 > bestD) {
+        bestD = d2;
+        a = i;
+        c = j;
+      }
+    }
+  }
+  if (bestD <= 1) return null;
+  const pa = hull[a];
+  const pc = hull[c];
+  const ex = pc[0] - pa[0];
+  const ey = pc[1] - pa[1];
+  let b = -1;
+  let d = -1;
+  let maxPos = 0;
+  let maxNeg = 0;
+  for (let i = 0; i < hull.length; i++) {
+    if (i === a || i === c) continue;
+    const cross = ex * (hull[i][1] - pa[1]) - ey * (hull[i][0] - pa[0]);
+    if (cross > maxPos) { maxPos = cross; b = i; }
+    if (cross < maxNeg) { maxNeg = cross; d = i; }
+  }
+  if (b < 0 || d < 0) return null;
+  const quad = orderQuad([pa, hull[b], pc, hull[d]]);
+  if (!quad || !isConvexQuad(quad)) return null;
+  return quad;
+}
+
+function hullQuads(hull) {
+  const out = [];
+  const axis = hullQuadAxis(hull);
+  if (axis) out.push(axis);
+  const diamond = hullQuadDiamond(hull);
+  if (diamond) out.push(diamond);
+  return out;
 }
 
 // 边缘支持度：沿候选四边形的每条边等距采样，统计落在梯度图上的比例。
@@ -1000,44 +1068,235 @@ function edgeSupport(mag, width, height, quad, thr) {
   return sum / 4;
 }
 
+// 3×3 最小滤波（可分离）：亮度轮廓候选做形态学闭运算时用来把墨点孔洞填上。
+function erodeMask(mask, width, height, times) {
+  let cur = mask;
+  const passes = Math.max(0, Math.round(times || 0));
+  for (let t = 0; t < passes; t++) {
+    const tmp = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        let v = cur[p];
+        if (v && x > 0 && !cur[p - 1]) v = 0;
+        if (v && x < width - 1 && !cur[p + 1]) v = 0;
+        tmp[p] = v;
+      }
+    }
+    const out = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const up = y > 0 ? row - width : -1;
+      const down = y < height - 1 ? row + width : -1;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        let v = tmp[p];
+        if (v && up >= 0 && !tmp[up + x]) v = 0;
+        if (v && down >= 0 && !tmp[down + x]) v = 0;
+        out[p] = v;
+      }
+    }
+    cur = out;
+  }
+  return cur;
+}
+
+function largestComponentKeep(mask, width, height) {
+  const labeled = labelComponents(mask, width, height);
+  let best = null;
+  for (let i = 0; i < labeled.items.length; i++) {
+    const item = labeled.items[i];
+    if (!best || item.area > best.area) best = item;
+  }
+  const keep = new Uint8Array(width * height);
+  if (!best) return { keep: keep, area: 0 };
+  const labels = labeled.labels;
+  for (let i = 0; i < labels.length; i++) if (labels[i] === best.label) keep[i] = 1;
+  return { keep: keep, area: best.area };
+}
+
+function sampleMag(mag, width, height, x, y) {
+  if (x < 0 || y < 0 || x > width - 1 || y > height - 1) return 0;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const x1 = x0 + 1 < width ? x0 + 1 : x0;
+  const y1 = y0 + 1 < height ? y0 + 1 : y0;
+  const tx = x - x0;
+  const ty = y - y0;
+  const p00 = mag[y0 * width + x0];
+  const p10 = mag[y0 * width + x1];
+  const p01 = mag[y1 * width + x0];
+  const p11 = mag[y1 * width + x1];
+  const top = p00 * (1 - tx) + p10 * tx;
+  const bottom = p01 * (1 - tx) + p11 * tx;
+  return top * (1 - ty) + bottom * ty;
+}
+
+// 沿四边形每条边的法向在原始梯度图上找梯度峰（亚像素），拟四条直线求交：去掉膨胀带来的
+// 2~3px 外扩误差，把角点精度从 ~4px 拉回 <1px。
+function snapQuadToEdges(quad, mag, width, height, thr) {
+  let cur = quad.map(function (p) { return p.slice(); });
+  const minNeed = Math.max(6, thr * 0.55);
+  for (let iter = 0; iter < 2; iter++) {
+    const band = iter === 0 ? 6 : 2.5;
+    const lines = [];
+    for (let s = 0; s < 4; s++) {
+      const a = cur[s];
+      const b = cur[(s + 1) % 4];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 8) return null;
+      const ux = dx / len;
+      const uy = dy / len;
+      const px = -uy;
+      const py = ux;
+      const steps = Math.max(10, Math.round(len / 2.5));
+      const pts = [];
+      for (let i = 0; i < steps; i++) {
+        const t = 0.12 + (0.76 * (i + 0.5)) / steps;
+        const ox = a[0] + dx * t;
+        const oy = a[1] + dy * t;
+        let bestOff = 0;
+        let bestV = -1;
+        for (let off = -band; off <= band + 1e-4; off += 0.5) {
+          const v = sampleMag(mag, width, height, ox + px * off, oy + py * off);
+          if (v > bestV) {
+            bestV = v;
+            bestOff = off;
+          }
+        }
+        if (bestV < minNeed) continue;
+        const vl = sampleMag(mag, width, height, ox + px * (bestOff - 0.5), oy + py * (bestOff - 0.5));
+        const vr = sampleMag(mag, width, height, ox + px * (bestOff + 0.5), oy + py * (bestOff + 0.5));
+        const denom = vl - 2 * bestV + vr;
+        let sub = 0;
+        if (Math.abs(denom) > 1e-4) sub = clamp((0.25 * (vl - vr)) / denom, -0.25, 0.25);
+        pts.push([ox + px * (bestOff + sub), oy + py * (bestOff + sub)]);
+      }
+      const line = pts.length >= 6 ? fitLineNormal(pts) : null;
+      lines.push(line || { nx: px, ny: py, c: px * a[0] + py * a[1] });
+    }
+    const corners = [];
+    for (let i = 0; i < 4; i++) {
+      const pt = intersectLines(lines[(i + 3) % 4], lines[i]);
+      if (!pt) return null;
+      corners.push(pt);
+    }
+    const ordered = orderQuad(corners);
+    if (!ordered || !isConvexQuad(ordered)) return null;
+    if (quadMinSide(ordered) < quadMinSide(cur) * 0.55) return null;
+    if (quadIsDegenerate(ordered)) return null;
+    cur = ordered;
+  }
+  return cur;
+}
+
+// 从一组边界点出候选四边形：凸包取两个起点（轴对齐极值 / 菱形最远点对），各自做
+// 面积最大化微调 + 宽/紧两轮直线拟合，返回所有通过面积/边长/凸性校验的候选。
+function candidatesFromBoundary(points, width, height, minArea, minSideLimit, radius) {
+  const out = [];
+  if (!points || points.length < 8) return out;
+  const hull = convexHull(points);
+  const starts = hullQuads(hull);
+  const n = width * height;
+  for (let si = 0; si < starts.length; si++) {
+    let quad = refineQuad(starts[si], points, radius, 2);
+    const wide = fitQuadFromLines(points, quad, 0.07);
+    if (wide) quad = wide;
+    const tight = fitQuadFromLines(points, quad, 0.025);
+    if (tight) quad = tight;
+    quad = refineQuad(quad, points, radius, 2);
+    const coverage = quadArea(quad) / n;
+    if (coverage < minArea || coverage > 0.97) continue;
+    if (quadMinSide(quad) < minSideLimit) continue;
+    if (quadIsDegenerate(quad)) continue;
+    let dup = false;
+    for (let i = 0; i < out.length; i++) {
+      const q = out[i];
+      if (Math.abs(q[0][0] - quad[0][0]) < 1 && Math.abs(q[0][1] - quad[0][1]) < 1 && Math.abs(q[2][0] - quad[2][0]) < 1) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) out.push(quad);
+  }
+  return out;
+}
+
+// 亮度轮廓候选：纸面通常比桌面亮（或暗），Otsu 分割 + 形态学闭运算填文字孔洞后取最大
+// 连通域的边界，补上纸边对比度低、梯度弱 / 被阴影吃掉一段的场景。
+function brightRegionCandidates(gray, mag, edgeThr, width, height, minArea, minSideLimit, radius) {
+  const n = width * height;
+  const t = otsuThreshold(gray);
+  let best = null;
+  for (let inv = 0; inv < 2; inv++) {
+    const invert = inv === 1;
+    const mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const bright = gray[i] > t + 0.5;
+      mask[i] = (invert ? !bright : bright) ? 1 : 0;
+    }
+    let m = dilateMask(mask, width, height, 2);
+    m = erodeMask(m, width, height, 2);
+    const lc = largestComponentKeep(m, width, height);
+    if (lc.area < n * minArea) continue;
+    const boundary = componentBoundary(lc.keep, width, height);
+    if (boundary.length < 8) continue;
+    const cands = candidatesFromBoundary(boundary, width, height, minArea, minSideLimit, radius);
+    for (let ci = 0; ci < cands.length; ci++) {
+      const q = cands[ci];
+      const support = edgeSupport(mag, width, height, q, edgeThr);
+      const coverage = quadArea(q) / n;
+      const score = support * 0.65 + clamp(coverage, 0, 1) * 0.35;
+      if (!best || score > best.score) {
+        best = { quad: q, score: score, support: support, coverage: coverage };
+      }
+    }
+  }
+  return best;
+}
+
 // 检测内核：输入一张图，输出图内归一化四角 + 置信度。
-// 两档阈值各跑一遍——大津那档抓清晰纸边，0.65 倍那档抓背光 / 浅色纸边；
-// 每档按「边缘支持度 0.65 + 覆盖率 0.35」打分取最高，再用两档的边界点一起做一次
-// 边拟合：单档点数少，纸角被阴影吃掉一段时拟合会歪，两档凑起来基本能补上。
+// 两档梯度阈值（大津档抓清晰纸边，0.65 倍档抓背光浅色纸边）+ 亮度轮廓候选 + Hough 思路，
+// 统一按「边缘支持度 0.65 + 覆盖率 0.35」打分；最后跨档边界合并拟合 + 梯度峰亚像素吸附。
 function detectQuadCore(img, opt) {
   const o = opt || {};
   const limit = Math.max(64, Math.round(o.maxSide || 400));
   const small = downscaleImage(img, limit);
   const w = small.width;
   const h = small.height;
-  const fallback = { quad: null, score: 0, support: 0, coverage: 0 };
+  const fallback = { quad: null, score: 0, support: 0, coverage: 0, source: '' };
   if (w < 16 || h < 16) return fallback;
   const gray = grayImage(small);
   const mag = sobelMagnitude(gray, w, h);
-  // Sobel 幅值能上千，先按 99.5% 分位归一到 0..255，大津才有意义
   const top = Math.max(1, percentileFloat(mag, 0.995));
   const mag8 = new Uint8ClampedArray(mag.length);
   for (let i = 0; i < mag.length; i++) mag8[i] = (mag[i] / top) * 255;
-  // 大津会把阈值压在「正文那种高反差边缘」之上，浅色纸边就被整条筛掉了；
-  // 所以再与 99 分位的 25% 取小者：宁可多留噪点，后面还有连通域面积过滤兜着。
   const otsu = otsuThreshold(mag8);
   const otsuRaw = (otsu / 255) * top;
   const p99 = Math.max(1, percentileFloat(mag, 0.99));
-  const base = Math.max(o.minEdge == null ? 12 : o.minEdge, Math.min(otsuRaw, Math.max(12, p99 * 0.25)));
-  const thresholds = [base, Math.max(8, base * 0.65)];
-  const minPixels = w * h * 0.002;
-  const minArea = o.minArea == null ? 0.15 : o.minArea;
-  const radius = Math.max(4, Math.round(Math.min(w, h) * 0.04));
+  const base = Math.max(o.minEdge == null ? 10 : o.minEdge, Math.min(otsuRaw, Math.max(10, p99 * 0.25)));
+  const thresholds = [base, Math.max(7, base * 0.65)];
+  const minPixels = Math.max(12, Math.floor(w * h * 0.002));
+  const minArea = o.minArea == null ? 0.05 : o.minArea;
+  const minSideLimit = Math.min(w, h) * 0.14;
+  const radius = Math.max(3, Math.round(Math.min(w, h) * 0.04));
   const boundaries = [];
   let best = null;
+  const consider = function (q, support, coverage, source) {
+    const score = support * 0.65 + clamp(coverage, 0, 1) * 0.35;
+    if (!best || score > best.score) {
+      best = { quad: q, score: score, support: support, coverage: coverage, source: source };
+    }
+  };
   for (let ti = 0; ti < thresholds.length; ti++) {
     const thr = thresholds[ti];
     const raw = new Uint8Array(w * h);
     for (let i = 0; i < raw.length; i++) raw[i] = mag[i] >= thr ? 1 : 0;
     const grown = dilateMask(raw, w, h, 2);
     const labeled = labelComponents(grown, w, h);
-    // 纸边常被正文 / 笔迹的高反差边缘切成好几段，只挑「最大的一块」会挑到正文块；
-    // 这里先按像素数过滤掉零碎噪点，再把剩下的边缘合起来求凸包。
     const keptLabel = new Uint8Array(labeled.items.length + 1);
     let keptCount = 0;
     for (let i = 0; i < labeled.items.length; i++) {
@@ -1053,24 +1312,17 @@ function detectQuadCore(img, opt) {
       if (l && keptLabel[l]) keep[i] = 1;
     }
     const boundary = componentBoundary(keep, w, h);
-    if (boundary.length >= 4) boundaries.push(boundary);
-    const hull = convexHull(boundary);
-    const start = hullQuad(hull);
-    if (!start) continue;
-    // 面积最大化微调：极值点常落在纸张边缘的某一段上，往邻域里找让面积更大的点
-    let quad = refineQuad(start, boundary, radius, 2);
-    const fitted = fitQuadFromLines(boundary, quad);
-    if (fitted) quad = refineQuad(fitted, boundary, radius, 2);
-    const coverage = quadArea(quad) / (w * h);
-    if (coverage < minArea || coverage > 1.001) continue;
-    if (quadMinSide(quad) < Math.min(w, h) * 0.18) continue;
-    if (quadIsDegenerate(quad)) continue;
-    const support = edgeSupport(mag, w, h, quad, thr);
-    const score = support * 0.65 + clamp(coverage, 0, 1) * 0.35;
-    if (!best || score > best.score) {
-      best = { quad: quad, score: score, support: support, coverage: coverage };
+    if (boundary.length >= 8) boundaries.push(boundary);
+    const cands = candidatesFromBoundary(boundary, w, h, minArea, minSideLimit, radius);
+    for (let ci = 0; ci < cands.length; ci++) {
+      const q = cands[ci];
+      const support = edgeSupport(mag, w, h, q, thr);
+      const coverage = quadArea(q) / (w * h);
+      consider(q, support, coverage, ti === 0 ? 'edge' : 'edge2');
     }
   }
+  const bright = brightRegionCandidates(gray, mag, base, w, h, minArea, minSideLimit, radius);
+  if (bright) consider(bright.quad, bright.support, bright.coverage, 'bright');
   if (!best) return fallback;
   let quad = best.quad;
   if (boundaries.length > 1) {
@@ -1079,25 +1331,38 @@ function detectQuadCore(img, opt) {
       const list = boundaries[i];
       for (let k = 0; k < list.length; k++) merged.push(list[k]);
     }
-    const fitted = fitQuadFromLines(merged, quad);
+    const fitted = fitQuadFromLines(merged, quad, 0.025);
     if (fitted) {
       const refined = refineQuad(fitted, merged, Math.max(3, Math.round(radius * 0.6)), 1);
       const coverage = quadArea(refined) / (w * h);
       if (
         coverage >= minArea &&
-        coverage <= 1.001 &&
+        coverage <= 0.97 &&
         quadMinSide(refined) >= quadMinSide(quad) * 0.6 &&
         !quadIsDegenerate(refined)
       ) {
         quad = refined;
+        best.quad = refined;
         best.coverage = coverage;
       }
+    }
+  }
+  const snapped = snapQuadToEdges(quad, mag, w, h, base);
+  if (snapped) {
+    const cov = quadArea(snapped) / (w * h);
+    if (cov >= minArea * 0.8 && cov <= 0.97 && quadMinSide(snapped) >= minSideLimit * 0.9 && !quadIsDegenerate(snapped)) {
+      quad = snapped;
+      best.quad = snapped;
+      best.coverage = cov;
+      const sup = edgeSupport(mag, w, h, snapped, base);
+      best.support = sup;
+      best.score = sup * 0.65 + clamp(cov, 0, 1) * 0.35;
     }
   }
   const norm = quad.map(function (p) {
     return [clamp(p[0] / w, 0, 1), clamp(p[1] / h, 0, 1)];
   });
-  return { quad: norm, score: clamp(best.score, 0, 1), support: best.support, coverage: best.coverage };
+  return { quad: norm, score: clamp(best.score, 0, 1), support: best.support, coverage: best.coverage, source: best.source };
 }
 
 // 两个四边形「同名角」加权平均（TL 对 TL …）。两档检测看到的是同一块纸边时，
@@ -1908,6 +2173,81 @@ function buildPdf(pages, options) {
   return out;
 }
 
+// ==================== 实时取景：时序稳定器 ====================
+
+// 取景串流每 ~180ms 一帧：相邻帧 IoU 高时做指数平滑（alpha 0.55）压住 ±1px 抖动；
+// 画面突变（IoU < 0.5）先挂起，连续两帧一致才切换；短暂丢失（<0.9s）保持上一帧。
+function cloneQuad(q) {
+  return q.map(function (p) { return [p[0], p[1]]; });
+}
+
+function createQuadStabilizer(options) {
+  const o = options || {};
+  const alpha = o.alpha == null ? 0.55 : o.alpha;
+  const holdMs = o.holdMs == null ? 900 : o.holdMs;
+  const resetIou = o.resetIou == null ? 0.5 : o.resetIou;
+  let current = null;
+  let lastSeen = 0;
+  let pending = null;
+  let pendingCount = 0;
+
+  function update(raw, now) {
+    if (!raw) {
+      pending = null;
+      pendingCount = 0;
+      if (current && now - lastSeen > holdMs) {
+        current = null;
+        return null;
+      }
+      return current ? cloneQuad(current) : null;
+    }
+    if (!current) {
+      current = cloneQuad(raw);
+      lastSeen = now;
+      pending = null;
+      pendingCount = 0;
+      return cloneQuad(current);
+    }
+    const iou = quadIoU(current, raw);
+    if (iou >= resetIou) {
+      const blended = [];
+      for (let i = 0; i < 4; i++) {
+        blended.push([
+          current[i][0] * (1 - alpha) + raw[i][0] * alpha,
+          current[i][1] * (1 - alpha) + raw[i][1] * alpha,
+        ]);
+      }
+      const next = orderQuad(blended);
+      if (next && isConvexQuad(next) && !quadIsDegenerate(next)) current = next;
+      pending = null;
+      pendingCount = 0;
+    } else {
+      if (pending && quadIoU(pending, raw) >= 0.6) pendingCount += 1;
+      else {
+        pending = cloneQuad(raw);
+        pendingCount = 1;
+      }
+      if (pendingCount >= 2) {
+        const next = orderQuad(raw);
+        if (next && isConvexQuad(next) && !quadIsDegenerate(next)) current = next;
+        pending = null;
+        pendingCount = 0;
+      }
+    }
+    lastSeen = now;
+    return current ? cloneQuad(current) : null;
+  }
+
+  function reset() {
+    current = null;
+    lastSeen = 0;
+    pending = null;
+    pendingCount = 0;
+  }
+
+  return { update: update, reset: reset };
+}
+
 // ==================== 插件 ====================
 
 // 预览与导出共用的渲染链：降采样 → 透视校正 → 去彩色笔迹（取色）→ 滤镜 → 旋转。
@@ -2458,18 +2798,101 @@ const DocScanPlugin = {
         // 宿主的 quality 是百分数（40–100），不是 0..1
         const args = { maxSide: MAX_SIDE, quality: 92 };
         let shot = null;
+        let stopLive = null;
         if (canScan) {
+          // 宿主支持串流（传 stream + 有 setGuide）时，由拓展自己分析预览帧、算纸边四边形，
+          // 再经 camera.setGuide 画回取景页；老宿主（没有 setGuide）忽略 stream，走它自己的实现。
+          const canGuide = typeof cam.setGuide === 'function';
+          const canEvent = typeof window !== 'undefined' && window.antiSIT &&
+            typeof window.antiSIT.on === 'function';
+          let streamOptions = false;
+          if (canGuide && canEvent) {
+            let stopped = false;
+            let busy = false;
+            let missed = 0;
+            let lastFrameAt = 0;
+            const stabilizer = createQuadStabilizer();
+            const guide = function (q) {
+              if (stopped) return;
+              try {
+                const p = cam.setGuide({ quad: q });
+                if (p && typeof p.catch === 'function') p.catch(function () {});
+              } catch (_) {}
+            };
+            const handleFrame = function (ev) {
+              if (stopped || busy || !ev || !ev.base64) return;
+              const now = Date.now();
+              if (now - lastFrameAt < 120) return;
+              lastFrameAt = now;
+              busy = true;
+              loadImage('data:' + (ev.mime || 'image/jpeg') + ';base64,' + ev.base64)
+                .then(function (img) {
+                  if (stopped) return null;
+                  const w = img.naturalWidth || img.width;
+                  const h = img.naturalHeight || img.height;
+                  if (!w || !h) return null;
+                  let box = null;
+                  try {
+                    box = canvasOf(w, h);
+                    box.c2d.drawImage(img, 0, 0, w, h);
+                    const px = box.c2d.getImageData(0, 0, w, h);
+                    const plain = { data: px.data, width: px.width, height: px.height };
+                    releaseCanvas(box.canvas);
+                    return detectQuadCore(plain, { maxSide: 320, minArea: 0.05 });
+                  } catch (_) {
+                    if (box) {
+                      try { releaseCanvas(box.canvas); } catch (_) {}
+                    }
+                    return null;
+                  }
+                })
+                .then(function (res) {
+                  busy = false;
+                  if (stopped) return;
+                  const good = !!(res && res.quad && res.score >= 0.45 && res.support >= 0.35);
+                  const smooth = stabilizer.update(good ? res.quad : null, Date.now());
+                  if (smooth) {
+                    missed = 0;
+                    guide(smooth);
+                  } else if (!good) {
+                    missed += 1;
+                    if (missed >= 2) guide(null);
+                  }
+                })
+                .catch(function () { busy = false; });
+            };
+            let off = null;
+            try {
+              const ret = window.antiSIT.on('camera.frame', handleFrame);
+              if (typeof ret === 'function') off = ret;
+            } catch (_) {}
+            stopLive = function () {
+              if (stopped) return;
+              // 先清空取景叠层上的检测框，再停掉订阅（guide 带 stopped 守卫，必须直接调）
+              try {
+                const p = cam.setGuide({ quad: null });
+                if (p && typeof p.catch === 'function') p.catch(function () {});
+              } catch (_) {}
+              stopped = true;
+              try { if (off) off(); } catch (_) {}
+            };
+            streamOptions = { maxSide: 320, intervalMs: 180 };
+          }
           try {
-            shot = await cam.scan({ maxSide: MAX_SIDE, quality: 92, guide: 'a4' });
+            const scanArgs = { maxSide: MAX_SIDE, quality: 92, guide: 'a4' };
+            if (streamOptions) scanArgs.stream = streamOptions;
+            shot = await cam.scan(scanArgs);
           } catch (scanError) {
             // 原生内核没起来（宿主会回落到系统相机，甚至直接抛错）：
             // 有 capture 就再走一次老通路，别让用户点了拍照却卡在报错
             if (!canCapture) throw scanError;
+            if (stopLive) { try { stopLive(); } catch (_) {} stopLive = null; }
             shot = await cam.capture(args);
           }
         } else {
           shot = await cam.capture(args);
         }
+        if (stopLive) { try { stopLive(); } catch (_) {} stopLive = null; }
         if (!shot) {
           toast('已取消拍照');
           return;
@@ -2480,6 +2903,7 @@ const DocScanPlugin = {
         });
         if (page) openEditor(page);
       } catch (e) {
+        if (stopLive) { try { stopLive(); } catch (_) {} stopLive = null; }
         toastError('拍照失败', e);
       }
     }
@@ -3499,8 +3923,16 @@ export {
   polygonSignedArea,
   clipConvexPolygon,
   quadIoU,
-  hullQuad,
+  hullQuadAxis,
+  hullQuadDiamond,
+  hullQuads,
   edgeSupport,
+  erodeMask,
+  largestComponentKeep,
+  sampleMag,
+  snapQuadToEdges,
+  candidatesFromBoundary,
+  brightRegionCandidates,
   blockPercentileGrid,
   median3x3,
   removeShadow,
@@ -3520,5 +3952,6 @@ export {
   decodeBase64ToBytes,
   bytesToBase64,
   buildPdf,
+  createQuadStabilizer,
   renderPage,
 };
