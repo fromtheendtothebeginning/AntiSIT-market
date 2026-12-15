@@ -22,6 +22,7 @@ const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
 const KEY_PASS = 'xr.password';
 const KEY_COOKIES = 'xr.cookies';
 const OFFSETS_KEY = 'xr.offsets';
+const POPUP_KEY = 'xr.popup';
 const DEFAULT_OFFSETS = [1440, 180, 30];
 const OFFSET_CHOICES = [
   { m: 10080, label: '提前 1 周' },
@@ -52,6 +53,7 @@ const state = {
   stage: '',
   lastSync: 0,
   background: false,
+  popup: false,
   timer: null,
   offsets: [...DEFAULT_OFFSETS],
   armedClear: false,
@@ -60,6 +62,12 @@ const state = {
 };
 
 const jars = new Map();
+
+/** 无页面后台刷新时不弹任何提示；可见页照旧。 */
+function toast(text) {
+  if (ctx && ctx.ui && ctx.ui.headless) return;
+  ctx.ui.toast(text);
+}
 
 export default {
   name: 'sit-experiment-reminder',
@@ -120,14 +128,16 @@ export default {
 
     ctx.effect(() => () => {
       stopBackgroundTimer();
-      if (state.background) ctx.background.keepAlive({ enabled: false }).catch(() => {});
+      if (!ctx.ui.headless && state.background) {
+        ctx.background.keepAlive({ enabled: false }).catch(() => {});
+      }
     });
 
     await loadState();
     renderAccount();
     renderList();
     await syncNow();
-    if (state.background) startBackgroundTimer();
+    if (state.background && !ctx.ui.headless) startBackgroundTimer();
   },
 };
 
@@ -137,6 +147,16 @@ async function loadState() {
   state.account = (await ctx.storage.get('xr.account')) || '';
   state.lastSync = Number(await ctx.storage.get('xr.lastSync')) || 0;
   state.background = !!(await ctx.storage.get('xr.background'));
+  state.popup = !!(await ctx.storage.get(POPUP_KEY));
+  if (state.popup) {
+    try {
+      const status = await ctx.permissions.status({ name: 'notification.popup' });
+      if (!status || status.granted !== true) {
+        state.popup = false;
+        await ctx.storage.set(POPUP_KEY, false);
+      }
+    } catch (_) {}
+  }
   state.semester = (await ctx.storage.get('xr.semester')) || '';
   const stored = await ctx.storage.get(OFFSETS_KEY);
   if (Array.isArray(stored)) {
@@ -503,7 +523,7 @@ async function syncNow() {
     await ctx.storage.set('xr.items', items);
     renderAccount();
     await syncNotifications();
-    ctx.ui.toast(summaryText() || '已同步');
+    toast(summaryText() || '已同步');
   } catch (e) {
     state.error = errText(e);
   } finally {
@@ -832,6 +852,11 @@ function renderAccount() {
     + (state.background ? '关闭后台刷新' : '开启后台刷新') + '</button>'
     + '<span class="xr-hint">保持本页打开并退到后台，每 30 分钟同步一次。</span>'
     + '</div>'
+    + '<div class="xr-acc-bg">'
+    + '<button class="xr-link" type="button" data-act="popup">'
+    + (state.popup ? '关闭弹窗通知' : '开启弹窗通知') + '</button>'
+    + '<span class="xr-hint">到点用系统横幅弹出；首次开启会申请权限，可在拓展「权限」里关闭。</span>'
+    + '</div>'
     + err;
   if (warnEl) {
     const text = state.error && !state.syncing ? state.error : '';
@@ -848,6 +873,7 @@ function onAccountClick(event) {
   else if (name === 'login') openLogin();
   else if (name === 'clear') clearAll();
   else if (name === 'background') toggleBackground();
+  else if (name === 'popup') togglePopup();
 }
 
 async function onAccountChange(event) {
@@ -861,7 +887,7 @@ async function onAccountChange(event) {
   state.offsets = [...set].sort((a, b) => b - a);
   await ctx.storage.set(OFFSETS_KEY, state.offsets);
   await syncNotifications();
-  ctx.ui.toast(state.offsets.length
+  toast(state.offsets.length
     ? '实验报告提醒：' + state.offsets.map(offsetLabel).join(' / ')
     : '已关闭实验报告提醒');
 }
@@ -899,7 +925,7 @@ function openLogin() {
     const a = account.value.trim();
     const p = password.value;
     if (!a || !p) {
-      ctx.ui.toast('账号和密码都要填');
+      toast('账号和密码都要填');
       return;
     }
     await ctx.storage.set('xr.account', a);
@@ -946,7 +972,7 @@ async function clearAll() {
   state.error = '';
   renderAccount();
   renderList();
-  ctx.ui.toast('已退出：本机的账号、密码与缓存都清掉了');
+  toast('已退出：本机的账号、密码与缓存都清掉了');
 }
 
 async function toggleBackground() {
@@ -958,7 +984,7 @@ async function toggleBackground() {
       await ctx.background.keepAlive({ enabled: false });
     } catch (_) {}
     renderAccount();
-    ctx.ui.toast('已关闭后台刷新');
+    toast('已关闭后台刷新');
     return;
   }
   try {
@@ -971,10 +997,35 @@ async function toggleBackground() {
     await ctx.storage.set('xr.background', true);
     startBackgroundTimer();
     renderAccount();
-    ctx.ui.toast('已开启后台刷新');
+    toast('已开启后台刷新');
   } catch (e) {
     const message = errText(e);
-    if (message) ctx.ui.toast(message);
+    if (message) toast(message);
+  }
+}
+
+async function togglePopup() {
+  if (state.popup) {
+    state.popup = false;
+    await ctx.storage.set(POPUP_KEY, false);
+    renderAccount();
+    await syncNotifications();
+    toast('已改为普通通知');
+    return;
+  }
+  try {
+    const result = await ctx.permissions.request({ name: 'notification.popup' });
+    if (!result || result.granted !== true) {
+      toast('没有开启弹窗通知权限');
+      return;
+    }
+    state.popup = true;
+    await ctx.storage.set(POPUP_KEY, true);
+    renderAccount();
+    await syncNotifications();
+    toast('已开启弹窗通知');
+  } catch (e) {
+    toast(errText(e));
   }
 }
 
@@ -995,33 +1046,52 @@ function stopBackgroundTimer() {
 // ==================== 提醒 ====================
 
 async function syncNotifications() {
-  for (const key of scheduledKeys) {
-    try {
-      await ctx.notify.cancel(key);
-    } catch (_) {}
-  }
-  scheduledKeys = [];
   const now = Date.now();
   let failed = false;
+  // 先算出这一轮想要的排期，再差量同步：只撤不在目标里的旧键，
+  // 排期过程中出错时旧提醒仍在，不会把用户已有的提醒一次清空。
+  const entries = [];
   for (const item of openReports()) {
     if (!item.due || item.due <= now) continue;
     for (const offset of state.offsets) {
       const at = item.due - offset * 60000;
       if (at <= now - 5 * 60000) continue;
       const key = 'xr:' + item.id + ':' + offset;
-      try {
-        await ctx.notify.schedule({
-          key,
-          title: '大物实验报告还有 ' + offsetLabel(offset),
-          body: item.title + ' · 截止 ' + fmtFull(item.due),
-          at: at > now + 30000 ? at : now + 30000,
-        });
-        scheduledKeys.push(key);
-      } catch (_) {
-        failed = true;
-      }
+      entries.push({
+        key,
+        title: '大物实验报告还有 ' + offsetLabel(offset),
+        body: item.title + ' · 截止 ' + fmtFull(item.due),
+        at: at > now + 30000 ? at : now + 30000,
+        popup: state.popup,
+      });
     }
   }
+  const wanted = new Set(entries.map((e) => e.key));
+  const previous = new Set(scheduledKeys);
+  for (const key of previous) {
+    if (wanted.has(key)) continue;
+    try {
+      await ctx.notify.cancel(key);
+    } catch (_) {}
+  }
+  const nextKeys = [];
+  for (const entry of entries) {
+    try {
+      await ctx.notify.schedule({
+        key: entry.key,
+        title: entry.title,
+        body: entry.body,
+        at: entry.at,
+        popup: entry.popup,
+      });
+      nextKeys.push(entry.key);
+    } catch (_) {
+      failed = true;
+      // 旧排期还在：保留 key，下一轮继续尝试重排。
+      if (previous.has(entry.key)) nextKeys.push(entry.key);
+    }
+  }
+  scheduledKeys = [...new Set(nextKeys)];
   try {
     await ctx.storage.set('xr.notifiedKeys', scheduledKeys);
   } catch (_) {}

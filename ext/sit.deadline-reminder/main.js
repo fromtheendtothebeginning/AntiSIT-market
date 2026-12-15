@@ -22,6 +22,12 @@ const OFFSET_CHOICES = [
 ];
 const KIND_LABEL = { homework: '作业', exam: '考试', other: '其他' };
 
+/** 无页面后台刷新时不弹任何提示；可见页照旧。 */
+function toast(text) {
+  if (ctx && ctx.ui && ctx.ui.headless) return;
+  ctx.ui.toast(text);
+}
+
 let ctx = null;
 let rootEl = null;
 let listEl = null;
@@ -111,10 +117,10 @@ export default {
       };
     });
 
-    // 关掉拓展页时停止定时器与前台保活
+    // 关掉拓展页时停止定时器与前台保活（无页面刷新不碰前台服务）
     ctx.effect(() => () => {
       stopBackgroundTimer();
-      if (chaoxing.background) {
+      if (!ctx.ui.headless && chaoxing.background) {
         ctx.background.keepAlive({ enabled: false }).catch(() => {});
       }
     });
@@ -124,7 +130,7 @@ export default {
     if (Array.isArray(storedKeys)) scheduledKeys = storedKeys.map(String);
     await loadSchoolState();
     await loadPopupState();
-    if (chaoxing.background) {
+    if (chaoxing.background && !ctx.ui.headless) {
       try {
         await ctx.background.keepAlive({
           enabled: true,
@@ -138,9 +144,13 @@ export default {
     renderPopup();
     renderSchool();
     await syncNotifications();
-    maybePopup();
+    if (!ctx.ui.headless) maybePopup();
     if (chaoxing.hasCookie && Date.now() - (chaoxing.lastSync || 0) > 10 * 60 * 1000) {
-      syncChaoxing();
+      if (ctx.ui.headless) {
+        await syncChaoxing();
+      } else {
+        syncChaoxing();
+      }
     }
   },
 };
@@ -215,7 +225,7 @@ async function onSchoolChange(event) {
     }
     await persist();
     await syncNotifications();
-    ctx.ui.toast(chaoxing.offsets.length
+    toast(chaoxing.offsets.length
       ? '学习通默认提醒：' + chaoxing.offsets.map(offsetLabel).join(' / ')
       : '已关闭学习通同步条目的提醒');
     return;
@@ -226,7 +236,7 @@ async function onSchoolChange(event) {
     chaoxing.courseMode = COURSE_MODES.includes(mode) ? mode : 'all';
     await saveCourseScope();
     renderSchool();
-    ctx.ui.toast(chaoxing.courseMode === 'all'
+    toast(chaoxing.courseMode === 'all'
       ? '同步范围：全部课程'
       : chaoxing.courseMode === 'white'
         ? '同步范围：只看所选课程'
@@ -326,7 +336,7 @@ async function loadPopupState() {
     chaoxing.popup = !!(await ctx.storage.get('chaoxing.popup'));
     if (chaoxing.popup) {
       const status = await ctx.permissions.status({ name: 'notification.popup' });
-      if (status && status.granted === false) {
+      if (!status || status.granted !== true) {
         chaoxing.popup = false;
         await ctx.storage.set('chaoxing.popup', false);
       }
@@ -357,23 +367,23 @@ async function togglePopup() {
     await ctx.storage.set('chaoxing.popup', false);
     renderPopup();
     await syncNotifications();
-    ctx.ui.toast('已改为普通通知');
+    toast('已改为普通通知');
     return;
   }
   try {
     const result = await ctx.permissions.request({ name: 'notification.popup' });
     if (!result || result.granted !== true) {
-      ctx.ui.toast('没有开启弹窗通知权限');
+      toast('没有开启弹窗通知权限');
       return;
     }
     chaoxing.popup = true;
     await ctx.storage.set('chaoxing.popup', true);
     renderPopup();
     await syncNotifications();
-    ctx.ui.toast('已开启弹窗通知');
+    toast('已开启弹窗通知');
   } catch (e) {
     const message = errText(e);
-    if (message) ctx.ui.toast(message);
+    if (message) toast(message);
   }
 }
 
@@ -530,7 +540,7 @@ function normalizeCookie(raw) {
 async function saveCookie(raw) {
   const cookie = normalizeCookie(raw);
   if (!cookie) {
-    ctx.ui.toast('没有识别到 Cookie，请复制形如 a=1; b=2 的文本');
+    toast('没有识别到 Cookie，请复制形如 a=1; b=2 的文本');
     return false;
   }
   await ctx.secrets.set(CX_COOKIE_KEY, cookie);
@@ -556,7 +566,7 @@ async function loginChaoxing() {
     });
     const header = (result && result.cookieHeader) || '';
     if (!header) {
-      ctx.ui.toast('没有拿到学习通 Cookie');
+      toast('没有拿到学习通 Cookie');
       return;
     }
     await ctx.secrets.set(CX_COOKIE_KEY, header);
@@ -564,11 +574,11 @@ async function loginChaoxing() {
     chaoxing.signedOut = false;
     chaoxing.error = '';
     renderSchool();
-    ctx.ui.toast('已登录学习通');
+    toast('已登录学习通');
     await syncChaoxing();
   } catch (e) {
     const message = errText(e);
-    if (message) ctx.ui.toast(message);
+    if (message) toast(message);
   }
 }
 
@@ -576,11 +586,11 @@ async function pasteCookie() {
   try {
     const text = await ctx.clipboard.read();
     if (!(await saveCookie(text))) return;
-    ctx.ui.toast('已从剪贴板保存 Cookie');
+    toast('已从剪贴板保存 Cookie');
     await syncChaoxing();
   } catch (e) {
     const message = errText(e);
-    if (message) ctx.ui.toast(message);
+    if (message) toast(message);
   }
 }
 
@@ -655,11 +665,11 @@ async function clearCookie() {
   await syncNotifications();
   renderSchool();
   if (!cookieOk) {
-    ctx.ui.toast('已清除本机凭据，但浏览器 Cookie 没清干净：请到系统设置里清除 AntiSIT 的应用数据');
+    toast('已清除本机凭据，但浏览器 Cookie 没清干净：请到系统设置里清除 AntiSIT 的应用数据');
   } else if (!scoped) {
-    ctx.ui.toast('已退出学习通账号（浏览器 Cookie 是一并清空整个存储的）');
+    toast('已退出学习通账号（浏览器 Cookie 是一并清空整个存储的）');
   } else {
-    ctx.ui.toast('已退出学习通账号');
+    toast('已退出学习通账号');
   }
 }
 
@@ -672,7 +682,7 @@ async function toggleBackground() {
       await ctx.background.keepAlive({ enabled: false });
     } catch (_) {}
     renderSchool();
-    ctx.ui.toast('已关闭后台刷新');
+    toast('已关闭后台刷新');
     return;
   }
   try {
@@ -685,10 +695,10 @@ async function toggleBackground() {
     await ctx.storage.set('chaoxing.background', true);
     startBackgroundTimer();
     renderSchool();
-    ctx.ui.toast('已开启后台刷新');
+    toast('已开启后台刷新');
   } catch (e) {
     const message = errText(e);
-    if (message) ctx.ui.toast(message);
+    if (message) toast(message);
   }
 }
 
@@ -710,7 +720,7 @@ async function syncChaoxing() {
   if (chaoxing.syncing) return;
   // 还没有课程列表时不能挡：第一轮同步就是去拿列表的，挡了就没法选了。
   if (chaoxing.courseMode === 'white' && !chaoxing.courseSel.length && chaoxing.courses.length) {
-    ctx.ui.toast('白名单为空：先勾选要同步的课程');
+    toast('白名单为空：先勾选要同步的课程');
     return;
   }
   let cookie = '';
@@ -718,7 +728,7 @@ async function syncChaoxing() {
     cookie = (await ctx.secrets.get(CX_COOKIE_KEY)) || '';
   } catch (_) {}
   if (!cookie.trim()) {
-    ctx.ui.toast('先导入学习通 Cookie');
+    toast('先导入学习通 Cookie');
     return;
   }
   chaoxing.syncing = true;
@@ -743,15 +753,15 @@ async function syncChaoxing() {
     await syncNotifications();
     if (!result.errors.length) {
       if (result.listOnly) {
-        ctx.ui.toast('已读取 ' + chaoxing.courses.length + ' 门课程，勾选后点同步');
+        toast('已读取 ' + chaoxing.courses.length + ' 门课程，勾选后点同步');
       } else {
         const scope = result.skipped ? '（跳过 ' + result.skipped + ' 门课程）' : '';
-        ctx.ui.toast('已同步 ' + result.items.length + ' 条' + scope);
+        toast('已同步 ' + result.items.length + ' 条' + scope);
       }
     }
   } catch (e) {
     chaoxing.error = errText(e);
-    ctx.ui.toast('同步失败：' + chaoxing.error);
+    toast('同步失败：' + chaoxing.error);
   } finally {
     chaoxing.syncing = false;
     chaoxing.step = '';
@@ -1213,7 +1223,7 @@ async function toggleDone(id) {
   await persist();
   renderList();
   await syncNotifications();
-  ctx.ui.toast(item.done ? '已完成：' + clip(item.title, 24) : '已恢复：' + clip(item.title, 24));
+  toast(item.done ? '已完成：' + clip(item.title, 24) : '已恢复：' + clip(item.title, 24));
 }
 
 function renderList() {
@@ -1390,12 +1400,12 @@ function openEditor(item) {
       .map((el) => Number(el.getAttribute('data-offset')));
 
     if (!title) {
-      ctx.ui.toast('先写个标题');
+      toast('先写个标题');
       $('#f-title').focus();
       return;
     }
     if (!Number.isFinite(nextDue)) {
-      ctx.ui.toast('截止时间没填对');
+      toast('截止时间没填对');
       return;
     }
 
@@ -1514,13 +1524,13 @@ function openImport() {
       added += 1;
     }
     if (!added) {
-      ctx.ui.toast('这些条目已经在列表里了');
+      toast('这些条目已经在列表里了');
       return;
     }
     await persist();
     renderList();
     await syncNotifications();
-    ctx.ui.toast('已导入 ' + added + ' 条');
+    toast('已导入 ' + added + ' 条');
     page.close();
   });
 }
@@ -1584,24 +1594,20 @@ function openCompleted() {
 
 async function syncNotifications() {
   let failed = false;
-  // 只撤自己排过的键，避免误伤同一条拓展下别处排的通知。
-  for (const key of scheduledKeys) {
-    try {
-      await ctx.notify.cancel(key);
-    } catch (_) {}
-  }
-  scheduledKeys = [];
   const now = Date.now();
   if (chaoxing.popup) {
     try {
       const status = await ctx.permissions.status({ name: 'notification.popup' });
-      if (status && status.granted === false) {
+      if (!status || status.granted !== true) {
         chaoxing.popup = false;
         await ctx.storage.set('chaoxing.popup', false);
         renderPopup();
       }
     } catch (_) {}
   }
+  // 先算出这一轮想要的排期，再差量同步：只撤不在目标里的旧键，
+  // 排期过程中出错时旧提醒仍在，不会把用户已有的提醒一次清空。
+  const entries = [];
   for (const item of items) {
     if (item.done || item.due <= now) continue;
     for (const offset of item.offsets || []) {
@@ -1609,21 +1615,43 @@ async function syncNotifications() {
       // 刚过提醒点不久也补一条（到点前一刻才打开 App 的情况）；再早就不打扰。
       if (at <= now - 5 * 60000) continue;
       const key = 'dl:' + item.id + ':' + offset;
-      try {
-        await ctx.notify.schedule({
-          key,
-          title: '还有 ' + offsetLabel(offset) + '：' + clip(item.title, 60),
-          body: (item.course ? item.course + ' · ' : '') + '截止 ' + fmtDue(item.due),
-          // 接口只接受未来时间：已经过了提醒点就尽快补发
-          at: at > now + 30000 ? at : now + 30000,
-          popup: chaoxing.popup,
-        });
-        scheduledKeys.push(key);
-      } catch (e) {
-        failed = true;
-      }
+      entries.push({
+        key,
+        title: '还有 ' + offsetLabel(offset) + '：' + clip(item.title, 60),
+        body: (item.course ? item.course + ' · ' : '') + '截止 ' + fmtDue(item.due),
+        // 接口只接受未来时间：已经过了提醒点就尽快补发
+        at: at > now + 30000 ? at : now + 30000,
+        popup: chaoxing.popup,
+      });
     }
   }
+  const wanted = new Set(entries.map((e) => e.key));
+  const previous = new Set(scheduledKeys);
+  // 只撤自己排过的键，避免误伤同一条拓展下别处排的通知。
+  for (const key of previous) {
+    if (wanted.has(key)) continue;
+    try {
+      await ctx.notify.cancel(key);
+    } catch (_) {}
+  }
+  const nextKeys = [];
+  for (const entry of entries) {
+    try {
+      await ctx.notify.schedule({
+        key: entry.key,
+        title: entry.title,
+        body: entry.body,
+        at: entry.at,
+        popup: entry.popup,
+      });
+      nextKeys.push(entry.key);
+    } catch (e) {
+      failed = true;
+      // 旧排期还在：保留 key，下一轮继续尝试重排。
+      if (previous.has(entry.key)) nextKeys.push(entry.key);
+    }
+  }
+  scheduledKeys = [...new Set(nextKeys)];
   try {
     await ctx.storage.set('notifiedKeys', scheduledKeys);
   } catch (_) {}

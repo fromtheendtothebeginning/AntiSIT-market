@@ -49,11 +49,11 @@
       "icon": "line:event",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.deadline-reminder/1.5.0.zip",
-      "sha256": "102430986b000dc6a9bce65e6148189dc6ae8ba5829b65bced08ffd9ba54d791",
-      "size": 36262,
+      "zip": "dist/sit.deadline-reminder/1.6.0.zip",
+      "sha256": "7399381f9a5789586b9bdd7319b4ecbb72121cfc381a2629b751f2aea9772661",
+      "size": 36653,
       "permissions": [
         "storage",
         "notification",
@@ -63,7 +63,7 @@
         "login",
         "background"
       ],
-      "minAppVersion": "1.38.0"
+      "minAppVersion": "1.48.6-dev.9"
     },
     {
       "id": "sit.doc-scan",
@@ -95,11 +95,11 @@
       "icon": "line:science",
       "type": "bundle",
       "runtime": "cordis",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "homepage": "https://github.com/fromtheendtothebeginning/AntiSIT-market",
-      "zip": "dist/sit.experiment-reminder/1.0.1.zip",
-      "sha256": "05a5bd86d7729991001feb3125e110ae1dc3dd3a8e722de14654fb5f513e9a4a",
-      "size": 28881,
+      "zip": "dist/sit.experiment-reminder/1.1.0.zip",
+      "sha256": "32ed62c9b037005e1c2c87a9922552dd24979c99631a501e7de79698df5cc9dd",
+      "size": 29582,
       "permissions": [
         "storage",
         "notification",
@@ -107,7 +107,7 @@
         "campus_net",
         "background"
       ],
-      "minAppVersion": "1.44.0"
+      "minAppVersion": "1.48.6-dev.9"
     },
     {
       "id": "sit.game-2048",
