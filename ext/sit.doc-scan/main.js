@@ -1,5 +1,12 @@
-// 扫描件：内置 Cordis 拓展。拍照 / 相册选图 → 自动找纸张四角 → 透视校正 → 去阴影 /
-// 去彩色水印 / 去彩色笔迹 → 多页导出 PDF 或 JPG。
+// 扫描件：内置 Cordis 拓展。拍照 / 相册选图 → 自动找纸张四角 → 透视校正 → 滤镜 →
+// 旋转 → 多页导出 PDF 或 JPG。
+//
+// 1.3.0 起界面与滤镜体系仿照 CamScanner（扫描全能王）Windows 版 2.1.2 重写：
+// 编辑器底部工具条分「裁剪 / 滤镜 / 旋转 / 页面」，裁剪显示原图 + 四角手柄与
+// 「自动切边 / 全图 / 用取景框」，滤镜是横向缩略条（原图 / 增强并锐化 / 智能高清 /
+// 增亮 / 去阴影 / 黑白 / 省墨 / 灰度 / 去彩笔）并支持「应用到所有页」，页面面板可
+// 上下移动 / 旋转 / 删除 / 切换页面。仅参考了它的功能划分与文案命名，算法与代码全部
+// 为本项目原创实现。
 //
 // 1.2.0 起：取景页自由拖出来的四角（宿主 ctx.camera.scan 返回的 quad）当先验，
 // 按「四边各外扩 6%」裁块检测，并用四边形 IoU 判断检测是否跑偏；检测本身走
@@ -8,8 +15,8 @@
 // 文件分两半：上半是纯函数（只吃 {data,width,height} 普通对象，不碰 window / document），
 // 供 Node 冒烟测试直接 import；下半是 Cordis 插件与界面，只在 apply 之后才碰 DOM。
 //
-// 能力边界（界面文案同样据实写）：只认「彩色」的笔迹与水印；黑、灰笔迹与灰度水印无法
-// 与印刷体区分，只能靠提亮纸面或二值化弱化。
+// 能力边界（界面文案同样据实写）：彩色笔迹与水印按颜色去除；黑、灰笔迹与灰度水印无法
+// 与印刷体区分。「智能高清」没有云端模型，是去阴影 + 提亮 + 增强 + 锐化的本地合成档。
 
 // 处理与导出的长边上限：手机内存与 8MB 单文件上限都靠它兜住。
 const MAX_SIDE = 1600;
@@ -39,9 +46,14 @@ const A4_H = 841.89;
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 const FILTERS = [
-  { value: 'none', label: '原色' },
-  { value: 'enhance', label: '增强' },
+  { value: 'none', label: '原图' },
+  { value: 'enhance', label: '增强并锐化' },
+  { value: 'hd', label: '智能高清' },
+  { value: 'brighten', label: '增亮' },
+  { value: 'shadow', label: '去阴影' },
   { value: 'bw', label: '黑白' },
+  { value: 'saveink', label: '省墨' },
+  { value: 'gray', label: '灰度' },
   { value: 'ink', label: '去彩笔' },
 ];
 // ==================== 纯函数：基础 ====================
@@ -1623,12 +1635,117 @@ function median3x3(img) {
   return out;
 }
 
-// 滤镜链。注意去水印排在二值化**之前**：黑白滤镜会丢掉颜色信息。
+// 旋转（顺时针 90 的倍数）：裁剪完成后整页转方向。非 90 倍数的度数原样返回。
+// 90 / 270 交换宽高；180 原地反转像素（不用寻址映射，最快）。
+function rotateImage(img, deg) {
+  const raw = Number(deg) || 0;
+  if (raw % 90 !== 0) return img;
+  const turns = (((raw / 90) % 4) + 4) % 4;
+  if (!turns) return img;
+  const w = img.width;
+  const h = img.height;
+  const src = img.data;
+  if (turns === 2) {
+    const out2 = makeImage(w, h);
+    const o2 = out2.data;
+    const n = w * h;
+    for (let i = 0; i < n; i++) {
+      const s = i * 4;
+      const d = (n - 1 - i) * 4;
+      o2[d] = src[s];
+      o2[d + 1] = src[s + 1];
+      o2[d + 2] = src[s + 2];
+      o2[d + 3] = src[s + 3];
+    }
+    return out2;
+  }
+  const out = makeImage(h, w);
+  const o = out.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const s = (y * w + x) * 4;
+      // 顺时针 90：(x, y) → (h-1-y, x)；逆时针 90：(x, y) → (y, w-1-x)
+      const tx = turns === 1 ? h - 1 - y : y;
+      const ty = turns === 1 ? x : w - 1 - x;
+      const d = (ty * out.width + tx) * 4;
+      o[d] = src[s];
+      o[d + 1] = src[s + 1];
+      o[d + 2] = src[s + 2];
+      o[d + 3] = src[s + 3];
+    }
+  }
+  return out;
+}
+
+// 锐化：USM 的 3×3 近似 —— 每通道 原值 + amount × (原值 − 3×3 均值)。
+// 只在高频边缘上生效，纸面会保持平；amount 取 0.4–0.6 足够，再大黑字边缘会出白晕。
+function sharpenImage(img, amount) {
+  const k = amount == null ? 0.5 : Math.max(0, amount);
+  const w = img.width;
+  const h = img.height;
+  const src = img.data;
+  const out = makeImage(w, h);
+  const o = out.data;
+  if (k <= 0) {
+    o.set(src);
+    return out;
+  }
+  for (let y = 0; y < h; y++) {
+    const up = (y > 0 ? -w : 0) * 4;
+    const down = (y < h - 1 ? w : 0) * 4;
+    for (let x = 0; x < w; x++) {
+      const left = x > 0 ? -4 : 0;
+      const right = x < w - 1 ? 4 : 0;
+      const p = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const v = src[p + c];
+        const sum =
+          src[p + up + left + c] + src[p + up + c] + src[p + up + right + c] +
+          src[p + left + c] + v + src[p + right + c] +
+          src[p + down + left + c] + src[p + down + c] + src[p + down + right + c];
+        const avg = sum / 9;
+        o[p + c] = clamp(Math.round(v + k * (v - avg)), 0, 255);
+      }
+      o[p + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// 灰度：Rec.601 亮度写回三通道（导出 / 预览与彩色图同结构）。
+function grayscaleImage(img) {
+  const out = makeImage(img.width, img.height);
+  const d = img.data;
+  const o = out.data;
+  for (let p = 0; p < d.length; p += 4) {
+    const v = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]);
+    o[p] = v;
+    o[p + 1] = v;
+    o[p + 2] = v;
+    o[p + 3] = 255;
+  }
+  return out;
+}
+
+// 滤镜链（名称与档位仿 CamScanner：原图 / 增强并锐化 / 智能高清 / 增亮 / 去阴影 /
+// 黑白 / 省墨 / 灰度 / 去彩笔）。去彩色笔迹的取色在 renderPage 里排在这些之前：
+// 黑白、省墨会丢掉颜色信息。
 // 黑白档在 Sauvola 后补一次 3×3 中值：局部阈值在纸纹 / JPEG 块上会留孤立黑点。
+// 省墨 = 把 Sauvola 的 k 调大（阈值下调 → 更多灰像素归白 → 笔画更细、打印更省墨）。
 function applyFilter(img, filter) {
+  if (filter === 'hd') {
+    let out = removeShadow(img, {});
+    out = brightenPaper(out, { floor: 120, ceil: 228, amount: 0.95 });
+    out = enhanceImage(out, { saturation: 1.06 });
+    return sharpenImage(out, 0.5);
+  }
+  if (filter === 'enhance') return sharpenImage(enhanceImage(img, {}), 0.5);
+  if (filter === 'brighten') return brightenPaper(img, {});
+  if (filter === 'shadow') return removeShadow(img, {});
   if (filter === 'bw') return median3x3(sauvolaBinarize(img, {}));
+  if (filter === 'saveink') return median3x3(sauvolaBinarize(img, { k: 0.38, flatStd: 8 }));
+  if (filter === 'gray') return grayscaleImage(enhanceImage(img, { saturation: 0 }));
   if (filter === 'ink') return removeColorInk(enhanceImage(img, {}), {});
-  if (filter === 'enhance') return enhanceImage(img, {});
   return img;
 }
 // ==================== 纯函数：base64 / PDF ====================
@@ -1793,8 +1910,8 @@ function buildPdf(pages, options) {
 
 // ==================== 插件 ====================
 
-// 预览与导出共用的渲染链：降采样 → 透视校正 → 去阴影 → 去彩色水印 → 提亮纸面 → 滤镜。
-// page 是纯数据（四角 / 开关 / 颜色），所以这条链也只在纯函数里跑。
+// 预览与导出共用的渲染链：降采样 → 透视校正 → 去彩色笔迹（取色）→ 滤镜 → 旋转。
+// page 是纯数据（四角 / 滤镜 / 旋转 / 取色），所以这条链也只在纯函数里跑。
 function renderPage(page, src, maxSide) {
   const limit = Math.max(200, Math.round(maxSide || MAX_SIDE));
   let work = downscaleImage(src, limit);
@@ -1804,12 +1921,12 @@ function renderPage(page, src, maxSide) {
   const outW = Math.max(8, Math.round(size.width * scale));
   const outH = Math.max(8, Math.round(size.height * scale));
   work = warpPerspective(work, px, outW, outH);
-  if (page.shadow) work = removeShadow(work);
   if (page.watermark && page.watermark.on && page.watermark.color) {
     work = removeColorInk(work, { hue: page.watermark.color.h, hueTol: 18 });
   }
-  if (page.brighten) work = brightenPaper(work);
-  return applyFilter(work, page.filter);
+  work = applyFilter(work, page.filter);
+  if (page.rotate) work = rotateImage(work, page.rotate);
+  return work;
 }
 
 const DocScanPlugin = {
@@ -1827,10 +1944,13 @@ const DocScanPlugin = {
       nextId: 1,
       busy: 0,
       activeId: 0,
-      prefs: { filter: 'enhance', shadow: true, brighten: false },
+      prefs: { filter: 'enhance', applyAll: false },
     };
     // 同一页可能被预览与导出反复解码：留最近几页的像素，别每次都重解 JPEG。
     const srcCache = new Map();
+    // 当前还开着几个编辑页：改完别的页缩略图后，首页没被盖住才重画。
+    let openEditors = 0;
+    let thumbQueue = Promise.resolve();
 
     function toast(text) {
       try { ui.toast(String(text)); } catch (_) {}
@@ -2000,16 +2120,16 @@ const DocScanPlugin = {
     probeCamera();
     // 相机服务可能比 ui 晚一步就绪：稍后再探一次。
     setTimeout(function () { probeCamera(); }, 1500);
+
     function filterLabel(value) {
       for (let i = 0; i < FILTERS.length; i++) if (FILTERS[i].value === value) return FILTERS[i].label;
-      return '原色';
+      return '原图';
     }
 
     function pageDesc(page) {
       const bits = [page.width + '×' + page.height, filterLabel(page.filter)];
-      if (page.shadow) bits.push('去阴影');
-      if (page.brighten) bits.push('提亮');
-      if (page.watermark && page.watermark.on) bits.push('去彩色水印');
+      if (page.rotate) bits.push('旋转 ' + page.rotate + '°');
+      if (page.watermark && page.watermark.on) bits.push('去彩色笔迹');
       return bits.join(' · ');
     }
 
@@ -2100,7 +2220,8 @@ const DocScanPlugin = {
 
     async function openAddMenu() {
       const items = [];
-      if (camReady) items.push({ label: '拍照取景', desc: typeof camera()?.scan === 'function' ? '对准框内的纸张，拍完自动裁边' : '拍一张，拍完自动裁边', value: 'camera' });
+      const cam = camera();
+      if (camReady) items.push({ label: '拍照取景', desc: cam && typeof cam.scan === 'function' ? '对准框内的纸张，拍完自动裁边' : '拍一张，拍完自动裁边', value: 'camera' });
       items.push({ label: '从相册选', desc: '已经拍好的照片也能导入', value: 'gallery' });
       const picked = await K.actions({ title: '添加页面', items: items });
       if (picked === 'camera') capture();
@@ -2149,6 +2270,24 @@ const DocScanPlugin = {
       renderHome();
     }
 
+    // 把某一页的缩略图按当前四角 / 滤镜 / 旋转重算（长边 320 渲染再缩到 200）。
+    async function refreshPageThumb(page) {
+      try {
+        const src = await pageSource(page);
+        const out = renderPage(page, src, 320);
+        page.thumb = imageDataToUrl(downscaleImage(out, 200), 0.72);
+      } catch (_) {}
+      return page.thumb;
+    }
+    // 排队串行（一次只算一张，免得「应用到所有页」时同时开一堆 320px 渲染）；算完若首页可见就重画。
+    function refreshThumbLater(page) {
+      thumbQueue = thumbQueue
+        .then(function () { return refreshPageThumb(page); })
+        .then(function () { if (!openEditors) renderHome(); })
+        .catch(function () {});
+      return thumbQueue;
+    }
+
     async function openPageMenu(page) {
       const index = state.pages.indexOf(page);
       if (index < 0) return;
@@ -2158,7 +2297,8 @@ const DocScanPlugin = {
           { label: '编辑', value: 'edit' },
           { label: '上移', value: 'up', desc: index === 0 ? '已经在最前' : '' },
           { label: '下移', value: 'down', desc: index === state.pages.length - 1 ? '已经在最后' : '' },
-          { label: '重新识别四角', value: 'redetect' },
+          { label: '向右旋转 90°', value: 'rotate' },
+          { label: '自动切边', value: 'redetect' },
           { label: '删除', value: 'delete', danger: true },
         ],
       });
@@ -2181,16 +2321,24 @@ const DocScanPlugin = {
         renderHome();
         return;
       }
+      if (picked === 'rotate') {
+        page.rotate = (((Number(page.rotate) || 0) + 90) % 360 + 360) % 360;
+        await refreshPageThumb(page);
+        renderHome();
+        return;
+      }
       if (picked === 'redetect') {
         try {
-          await withBusy('正在重新识别', async function () {
+          await withBusy('正在自动切边', async function () {
             const src = await pageSource(page);
             // 有取景框就继续用它当先验：重识别沿用同一套裁边意图，不会越修越偏
             const found = detectQuad(src, { maxSide: MAX_SIDE, prior: page.prior });
             page.quad = found.quad;
             page.confidence = found.confidence == null ? 0 : found.confidence;
             page.fromPrior = !!found.fromPrior;
-            toast(found.fromPrior ? '没找到纸边，先按取景框处理' : found.detected ? '已重新识别四角' : '没找到纸张边缘，先按整幅处理');
+            toast(found.fromPrior ? '没找到纸边，先按取景框处理' : found.detected ? '已自动切边' : '没找到纸张边缘，先按整幅处理');
+            await refreshPageThumb(page);
+            renderHome();
           });
         } catch (e) {
           toastError('识别失败', e);
@@ -2269,16 +2417,23 @@ const DocScanPlugin = {
           confidence: found.confidence == null ? (found.detected ? 0.7 : 0) : found.confidence,
           fromPrior: !!found.fromPrior,
           filter: state.prefs.filter,
-          shadow: state.prefs.shadow,
-          brighten: state.prefs.brighten,
+          rotate: 0,
           watermark: { on: false, color: null },
-          thumb: imageDataToUrl(downscaleImage(plain, 200), 0.72),
+          thumb: '',
         };
+        // 首页缩略图也过一遍滤镜，和编辑页看到的保持一致（小图渲染很快）
+        try {
+          const small = downscaleImage(plain, 320);
+          const th = renderPage(page, small, 320);
+          page.thumb = imageDataToUrl(downscaleImage(th, 200), 0.72);
+        } catch (_) {
+          page.thumb = imageDataToUrl(downscaleImage(plain, 200), 0.72);
+        }
         state.pages.push(page);
         state.activeId = page.id;
         srcCache.set(page.id, plain);
         renderHome();
-        if (found.fromPrior) toast('按取景框定位，进编辑页可微调四角');
+        if (found.fromPrior) toast('按取景框定位，可进编辑页微调四角');
         else if (!found.detected) toast('没识别到纸张边缘，可以进编辑页手动拖四角');
         return page;
       } catch (e) {
@@ -2480,7 +2635,7 @@ const DocScanPlugin = {
       });
     }
 
-    // ---------- 偏好（上次用的滤镜 / 开关，存本机） ----------
+    // ---------- 偏好（上次用的滤镜 / 是否应用到所有页，存本机） ----------
     try {
       const saved = await ctx.storage.get('prefs');
       if (saved && typeof saved === 'object') {
@@ -2489,8 +2644,7 @@ const DocScanPlugin = {
             if (FILTERS[i].value === saved.filter) state.prefs.filter = saved.filter;
           }
         }
-        if (typeof saved.shadow === 'boolean') state.prefs.shadow = saved.shadow;
-        if (typeof saved.brighten === 'boolean') state.prefs.brighten = saved.brighten;
+        if (typeof saved.applyAll === 'boolean') state.prefs.applyAll = saved.applyAll;
       }
     } catch (_) {}
 
@@ -2506,11 +2660,11 @@ const DocScanPlugin = {
       }, 400);
     }
 
-    // ---------- 编辑页 ----------
+    // ---------- 编辑页（底部工具条：裁剪 / 滤镜 / 旋转 / 页面） ----------
     function openEditor(page) {
       state.activeId = page.id;
       renderHome();
-      const index = Math.max(0, state.pages.indexOf(page));
+      openEditors += 1;
       let disposed = false;
       let src = null;
       let preview = null;
@@ -2521,6 +2675,9 @@ const DocScanPlugin = {
       let thumbTimer = 0;
       let dispW = 0;
       let dispH = 0;
+      let mode = 'filter';
+      let applyAll = !!state.prefs.applyAll;
+      if (typeof page.rotate !== 'number') page.rotate = 0;
 
       const canvas = document.createElement('canvas');
       canvas.className = 'ds-canvas';
@@ -2529,6 +2686,9 @@ const DocScanPlugin = {
       const SVGNS = 'http://www.w3.org/2000/svg';
       const svg = document.createElementNS(SVGNS, 'svg');
       svg.setAttribute('class', 'ds-quad');
+      const dim = document.createElementNS(SVGNS, 'path');
+      dim.setAttribute('class', 'ds-quad-dim');
+      svg.appendChild(dim);
       const poly = document.createElementNS(SVGNS, 'polygon');
       poly.setAttribute('class', 'ds-quad-line');
       svg.appendChild(poly);
@@ -2536,25 +2696,25 @@ const DocScanPlugin = {
       for (let i = 0; i < 4; i++) {
         const hit = document.createElementNS(SVGNS, 'circle');
         hit.setAttribute('class', 'ds-handle-hit');
-        hit.setAttribute('r', '22');
+        hit.setAttribute('r', '26');
         hit.setAttribute('data-i', String(i));
         const dot = document.createElementNS(SVGNS, 'circle');
         dot.setAttribute('class', 'ds-handle');
-        dot.setAttribute('r', '8');
+        dot.setAttribute('r', '9');
         svg.appendChild(hit);
         svg.appendChild(dot);
         handles.push({ hit: hit, dot: dot });
       }
 
       const canvasBox = K.el('div', { class: 'ds-canvas-box' }, [canvas, svg]);
-      // 状态行：「怎么操作」+ 低干扰的置信度后缀（如「· 自动识别 86%」）
+      // 状态行：「怎么操作」+ 低干扰的补充后缀（如「· 自动识别 86%」「· 将应用到所有页」）
       const hintText = K.el('span', { class: 'ds-hint-text', text: '正在载入…' });
       const hintConf = K.el('span', { class: 'ds-hint-conf', text: '' });
       const hint = K.el('div', { class: 'ds-hint' }, [hintText, hintConf]);
       // 置信度不高时的一行提示：说清「可以自己拖」，不假装识别很准
       const tip = K.el('div', { class: 'ds-tip', text: '' });
 
-      // 滤镜条：每个按钮带一张真实缩略预览，不用纯文字说明
+      // 滤镜条：横向滚动，每个按钮带一张真实缩略预览
       const filterBar = K.el('div', { class: 'ds-filterbar' });
       const filterBtns = [];
       FILTERS.forEach(function (f) {
@@ -2568,21 +2728,29 @@ const DocScanPlugin = {
         filterBar.appendChild(node);
       });
 
-      const shadowRow = K.switchRow({
-        title: '去阴影',
-        desc: '压平手影与渐晕，纸面亮度拉匀',
-        checked: page.shadow,
-        onChange: function (v) {
-          page.shadow = v;
-          state.prefs.shadow = v;
-          savePrefs();
-          schedulePreview(PREVIEW_DEBOUNCE);
-          refreshThumbs();
-        },
+      // 「应用到所有页」：仿 CamScanner 滤镜面板里的开关，默认只改当前页
+      const applyAllInput = document.createElement('input');
+      applyAllInput.type = 'checkbox';
+      applyAllInput.checked = applyAll;
+      applyAllInput.addEventListener('change', function () {
+        applyAll = applyAllInput.checked;
+        state.prefs.applyAll = applyAll;
+        savePrefs();
+        updateHint();
+        toast(applyAll ? '之后选的滤镜会应用到所有页' : '之后只应用到当前页');
       });
+      const applyAllRow = K.el('label', { class: 'ds-applyall' }, [
+        K.el('span', { class: 'ds-applyall-text', text: '应用到所有页' }),
+        K.el('span', { class: 'au-switch' }, [
+          applyAllInput,
+          K.el('span', { class: 'au-switch-track' }, K.el('span', { class: 'au-switch-thumb' })),
+        ]),
+      ]);
+
+      // 去彩色笔迹 / 水印：保留取色那条路（黑、灰笔迹去不掉，文案据实写）
       const wmRow = K.switchRow({
-        title: '去彩色水印',
-        desc: '只去掉取到色相附近的像素；黑、灰水印请用提亮纸面或黑白',
+        title: '去彩色笔迹 / 水印',
+        desc: '只去掉取到色相附近的彩色像素；黑、灰笔迹请用「提亮 / 黑白 / 省墨」弱化',
         checked: !!(page.watermark && page.watermark.on && page.watermark.color),
         onChange: function (v) {
           if (!v) {
@@ -2590,6 +2758,7 @@ const DocScanPlugin = {
             updateWatermark();
             schedulePreview(PREVIEW_DEBOUNCE);
             refreshThumbs();
+            refreshThumbLater(page);
             return;
           }
           if (!page.watermark || !page.watermark.color) {
@@ -2600,21 +2769,9 @@ const DocScanPlugin = {
           updateWatermark();
           schedulePreview(PREVIEW_DEBOUNCE);
           refreshThumbs();
+          refreshThumbLater(page);
         },
       });
-      const brightenRow = K.switchRow({
-        title: '提亮纸面',
-        desc: '把纸底浅灰压成白；浅灰水印会一起变淡，灰字也会变淡',
-        checked: page.brighten,
-        onChange: function (v) {
-          page.brighten = v;
-          state.prefs.brighten = v;
-          savePrefs();
-          schedulePreview(PREVIEW_DEBOUNCE);
-          refreshThumbs();
-        },
-      });
-
       const swatch = K.el('span', { class: 'ds-swatch' });
       const wmText = K.el('span', { class: 'ds-wm-text', text: '未取色' });
       const pickBtn = K.button('取色', { variant: 'ghost', class: 'au-btn--sm', onClick: togglePicking });
@@ -2625,53 +2782,95 @@ const DocScanPlugin = {
       });
       const wmLine = K.el('div', { class: 'ds-wm-line' }, [swatch, wmText, pickBtn, clearBtn]);
 
-      const body = K.el('div', { class: 'ds-editor' }, [
-        canvasBox,
-        tip,
-        hint,
+      const filterPanel = K.el('div', { class: 'ds-panel ds-panel--filter' }, [
         filterBar,
-        K.card({
-          tight: true,
-          children: [K.el('div', { class: 'ds-switch-box' }, [shadowRow, wmRow, brightenRow, wmLine])],
-        }),
+        applyAllRow,
+        K.card({ tight: true, children: [K.el('div', { class: 'ds-switch-box' }, [wmRow, wmLine])] }),
       ]);
 
-      // 「用取景框」：拍照时拖出来的那四角是最靠得住的人工意图。检测把裁边带歪之后，
-      // 一键回到拍照时的框并重算预览。相册选图没有先验时这个入口不出现（类名控制显示）。
+      // 裁剪面板：自动切边 / 全图 / 用取景框（拍照时拖的框）
+      const autoBtn = K.button('自动切边', { variant: 'soft', icon: 'refresh', onClick: redetect });
+      const fullBtn = K.button('全图', { variant: 'soft', onClick: useFull });
       const priorBtn = K.button('用取景框', {
         variant: 'ghost',
-        class: 'au-btn--sm ds-prior-btn' + (page.prior ? ' ds-prior-btn--on' : ''),
+        class: 'ds-prior-btn' + (page.prior ? ' ds-prior-btn--on' : ''),
         onClick: usePrior,
       });
-
-      function usePrior() {
-        if (!page.prior) {
-          toast('这一页没有取景框');
-          return;
-        }
-        page.quad = page.prior.map(function (p) { return [p[0], p[1]]; });
-        page.confidence = 0.35;
-        page.fromPrior = true;
-        paintOverlay();
-        updateTip();
-        updateHint();
-        schedulePreview(0);
-        buildThumbs();
-        toast('已恢复拍照时的取景框');
-      }
-
-      // 顶部操作条：重新识别 / 删除本页 / 完成。删除与返回一样会离开这一页，
-      // 所以放在一起，避免用户翻到页面底部去找。
-      const topActions = K.el('div', { class: 'ds-top-actions' }, [
-        K.iconButton('refresh', { label: '重新识别四角', onClick: redetect }),
-        priorBtn,
-        K.iconButton('trash', { label: '删除本页', onClick: deleteThis }),
-        K.button('完成', { class: 'au-btn--sm', onClick: function () { try { stack.close(); } catch (_) {} } }),
+      const cropPanel = K.el('div', { class: 'ds-panel ds-panel--crop' }, [
+        K.el('div', { class: 'ds-crop-actions' }, [autoBtn, fullBtn, priorBtn]),
       ]);
+
+      // 旋转面板：左 / 右 90°，显示当前方向
+      const rotLabel = K.el('div', { class: 'ds-rot-label', text: '' });
+      const rotLeft = K.button('左旋转 90°', { variant: 'soft', onClick: function () { rotatePage(page, -90); } });
+      const rotRight = K.button('右旋转 90°', { variant: 'soft', onClick: function () { rotatePage(page, 90); } });
+      const rotatePanel = K.el('div', { class: 'ds-panel ds-panel--rotate' }, [
+        K.el('div', { class: 'ds-rot-actions' }, [rotLeft, rotRight]),
+        rotLabel,
+      ]);
+
+      // 页面面板：切页 / 上移下移 / 旋转 / 删除
+      const pagesPanel = K.el('div', { class: 'ds-panel ds-panel--pages' });
+
+      // 底部工具条：裁剪 / 滤镜 / 旋转 / 页面
+      function toolIcon(name) {
+        const NS = 'http://www.w3.org/2000/svg';
+        const svgEl = document.createElementNS(NS, 'svg');
+        svgEl.setAttribute('viewBox', '0 0 24 24');
+        svgEl.setAttribute('width', '21');
+        svgEl.setAttribute('height', '21');
+        svgEl.setAttribute('fill', 'none');
+        svgEl.setAttribute('stroke', 'currentColor');
+        svgEl.setAttribute('stroke-width', '1.8');
+        svgEl.setAttribute('stroke-linecap', 'round');
+        svgEl.setAttribute('stroke-linejoin', 'round');
+        svgEl.setAttribute('aria-hidden', 'true');
+        const paths = {
+          crop: ['M6 3v15h15', 'M3 6h15v15'],
+          filter: ['M4 5h16', 'M4 12h16', 'M4 19h16', 'M9 3v4', 'M15 10v4', 'M7 17v4'],
+          rotate: ['M20 11a8 8 0 1 0-2.3 6.3', 'M20 5v6h-6'],
+          pages: ['M8 3h8l4 4v14H8z', 'M16 3v4h4', 'M4 7v14h10'],
+        };
+        const list = paths[name] || paths.filter;
+        for (let i = 0; i < list.length; i++) {
+          const p = document.createElementNS(NS, 'path');
+          p.setAttribute('d', list[i]);
+          svgEl.appendChild(p);
+        }
+        return svgEl;
+      }
+      const TOOLS = [
+        { mode: 'crop', label: '裁剪', icon: 'crop' },
+        { mode: 'filter', label: '滤镜', icon: 'filter' },
+        { mode: 'rotate', label: '旋转', icon: 'rotate' },
+        { mode: 'pages', label: '页面', icon: 'pages' },
+      ];
+      const toolBtns = [];
+      const toolbar = K.el('div', { class: 'ds-toolbar' });
+      TOOLS.forEach(function (t) {
+        const btn = K.el('button', { type: 'button', class: 'ds-tool', onClick: function () { setMode(t.mode); } }, [
+          K.el('span', { class: 'ds-tool-icon' }, toolIcon(t.icon)),
+          K.el('span', { class: 'ds-tool-label', text: t.label }),
+        ]);
+        toolBtns.push({ mode: t.mode, node: btn });
+        toolbar.appendChild(btn);
+      });
+
+      const panelBox = K.el('div', { class: 'ds-panel-box' });
+      const body = K.el('div', { class: 'ds-editor' }, [canvasBox, hint, tip, panelBox, toolbar]);
+
+      const index = Math.max(0, state.pages.indexOf(page));
+      const topBar = K.topbar({
+        title: '第 ' + (index + 1) + ' 页',
+        subtitle: page.width + '×' + page.height,
+        onBack: function () { try { stack.close(); } catch (_) {} },
+        actions: K.button('完成', { class: 'au-btn--sm', onClick: function () { try { stack.close(); } catch (_) {} } }),
+      });
 
       const stack = ctx.ui.push({
         onPop: function () {
           disposed = true;
+          openEditors -= 1;
           if (rafId) {
             try { cancelAnimationFrame(rafId); } catch (_) {}
             rafId = 0;
@@ -2680,7 +2879,8 @@ const DocScanPlugin = {
           if (thumbTimer) { clearTimeout(thumbTimer); thumbTimer = 0; }
           try { window.removeEventListener('resize', onResize); } catch (_) {}
           try {
-            if (preview) page.thumb = imageDataToUrl(downscaleImage(preview, 200), 0.72);
+            // 缩略图统一交给渲染链按最新的四角 / 滤镜 / 旋转重算，避免存到裁剪页的旧预览
+            refreshThumbLater(page);
           } catch (_) {}
           src = null;
           preview = null;
@@ -2689,15 +2889,18 @@ const DocScanPlugin = {
       });
 
       const editorPage = K.page({
-        topbar: K.topbar({
-          title: '第 ' + (index + 1) + ' 页',
-          subtitle: page.width + '×' + page.height,
-          onBack: function () { try { stack.close(); } catch (_) {} },
-          actions: topActions,
-        }),
+        topbar: topBar,
         children: [body],
       });
       stack.root.appendChild(editorPage);
+
+      function updateTopbar() {
+        const t = topBar.querySelector('.au-topbar-title');
+        const sub = topBar.querySelector('.au-topbar-sub');
+        const at = Math.max(0, state.pages.indexOf(page));
+        if (t) t.textContent = '第 ' + (at + 1) + ' 页';
+        if (sub) sub.textContent = page.width + '×' + page.height;
+      }
 
       function onResize() {
         layoutOverlay();
@@ -2729,24 +2932,97 @@ const DocScanPlugin = {
         try { stack.close(); } catch (_) {}
       }
 
+      async function removeOther(p) {
+        const ok = await K.confirm({
+          title: '删除这一页？',
+          text: '只从这次的扫描里删掉，不影响相册里的原图',
+          confirmText: '删除',
+          danger: true,
+        });
+        if (!ok || disposed) return;
+        const at = state.pages.indexOf(p);
+        if (at < 0) return;
+        srcCache.delete(p.id);
+        state.pages.splice(at, 1);
+        renderHome();
+        renderPagesPanel();
+        updateTopbar();
+      }
+
+      function switchTo(p) {
+        if (!p || p.id === page.id) return;
+        try { stack.close(); } catch (_) {}
+        openEditor(p);
+      }
+
       async function redetect() {
         try {
-          await withBusy('正在重新识别', async function () {
+          await withBusy('正在自动切边', async function () {
             const source = await getSrc();
             const found = detectQuad(source, { maxSide: MAX_SIDE, prior: page.prior });
             page.quad = found.quad;
             page.confidence = found.confidence == null ? 0 : found.confidence;
             page.fromPrior = !!found.fromPrior;
+            if (mode === 'crop') drawCropView();
+            else schedulePreview(0);
             paintOverlay();
             updateTip();
             updateHint();
-            schedulePreview(0);
-            buildThumbs();
-            toast(found.fromPrior ? '没找到纸边，先按取景框处理' : found.detected ? '已重新识别四角' : '没找到纸张边缘，先按整幅处理');
+            refreshThumbs();
+            refreshThumbLater(page);
+            toast(found.fromPrior ? '没找到纸边，先按取景框处理' : found.detected ? '已自动切边' : '没找到纸张边缘，先按整幅处理');
           });
         } catch (e) {
           toastError('识别失败', e);
         }
+      }
+
+      function useFull() {
+        page.quad = fullFrameQuad();
+        page.confidence = 0;
+        page.fromPrior = false;
+        if (mode === 'crop') drawCropView();
+        else schedulePreview(0);
+        paintOverlay();
+        updateTip();
+        updateHint();
+        refreshThumbs();
+        refreshThumbLater(page);
+        toast('已框选全图');
+      }
+
+      function usePrior() {
+        if (!page.prior) {
+          toast('这一页没有取景框');
+          return;
+        }
+        page.quad = page.prior.map(function (p) { return [p[0], p[1]]; });
+        page.confidence = 0.35;
+        page.fromPrior = true;
+        if (mode === 'crop') drawCropView();
+        else schedulePreview(0);
+        paintOverlay();
+        updateTip();
+        updateHint();
+        refreshThumbs();
+        refreshThumbLater(page);
+        toast('已恢复拍照时的取景框');
+      }
+
+      function updateRotateUI() {
+        rotLabel.textContent = '当前方向：' + (page.rotate || 0) + '°';
+      }
+
+      function rotatePage(p, delta) {
+        p.rotate = (((Number(p.rotate) || 0) + delta) % 360 + 360) % 360;
+        if (p === page) {
+          if (mode === 'crop') drawCropView();
+          else schedulePreview(0);
+          refreshThumbs();
+        }
+        updateRotateUI();
+        refreshThumbLater(p);
+        if (mode === 'pages') renderPagesPanel();
       }
 
       function setFilter(value) {
@@ -2757,7 +3033,18 @@ const DocScanPlugin = {
         for (let i = 0; i < filterBtns.length; i++) {
           filterBtns[i].node.classList.toggle('active', filterBtns[i].value === value);
         }
-        schedulePreview(PREVIEW_DEBOUNCE);
+        if (applyAll) {
+          for (let i = 0; i < state.pages.length; i++) {
+            const p = state.pages[i];
+            if (p.id === page.id) continue;
+            p.filter = value;
+            refreshThumbLater(p);
+          }
+          toast('已应用到所有页：' + filterLabel(value));
+        }
+        if (mode === 'filter') schedulePreview(PREVIEW_DEBOUNCE);
+        refreshThumbs();
+        if (mode === 'pages') renderPagesPanel();
       }
 
       // 置信度后缀：给具体百分比，不做「很准 / 一般」这种没有依据的分级。
@@ -2769,17 +3056,31 @@ const DocScanPlugin = {
       }
 
       function updateHint() {
-        hintText.textContent = picking ? '点按预览里的水印颜色' : '拖动四角对准纸张边缘';
-        const suffix = confidenceSuffix();
+        let text = '';
+        let suffix = '';
+        if (mode === 'crop') {
+          text = '拖动四角对准纸张边缘';
+          suffix = confidenceSuffix();
+        } else if (mode === 'filter') {
+          text = picking ? '点按预览里的水印颜色' : '选择一个滤镜，缩略图实时预览';
+          if (applyAll) suffix = '将应用到所有页';
+        } else if (mode === 'rotate') {
+          text = '旋转整页方向，裁剪结果一起转';
+        } else {
+          text = '调整页面顺序，或旋转、删除、切换页面';
+        }
+        hintText.textContent = text;
         hintConf.textContent = suffix ? '· ' + suffix : '';
       }
 
       function updateTip() {
         // <55% 时压一行提示：承认不准，并告诉用户下一步该干什么
-        const low = !(page.confidence >= 0.55);
         let text = '';
-        if (page.fromPrior) text = '没找到纸边，先按取景框裁剪；可拖动四角微调';
-        else if (low) text = '自动识别不太准，可拖动四角微调';
+        if (mode === 'crop') {
+          const low = !(page.confidence >= 0.55);
+          if (page.fromPrior) text = '没找到纸边，先按取景框裁剪；可拖动四角微调';
+          else if (low) text = '自动识别不太准，可拖动四角微调';
+        }
         tip.textContent = text;
         tip.classList.toggle('show', !!text);
       }
@@ -2797,10 +3098,17 @@ const DocScanPlugin = {
           const outW = Math.max(8, Math.round(size.width * scale));
           const outH = Math.max(8, Math.round(size.height * scale));
           preview = warpPerspective(work, px, outW, outH);
+          if (page.rotate) preview = rotateImage(preview, page.rotate);
         } else {
           preview = renderPage(page, src, limit);
         }
         paint(preview);
+      }
+
+      // 裁剪模式看原图 + 四角手柄（框外压暗由 CSS / 遮罩负责），跟 CamScanner 的裁剪页一致
+      function drawCropView() {
+        if (disposed || !src) return;
+        paint(downscaleImage(src, 1200));
       }
 
       function paint(img) {
@@ -2840,6 +3148,13 @@ const DocScanPlugin = {
         poly.setAttribute('points', pts.map(function (p) {
           return p[0].toFixed(1) + ',' + p[1].toFixed(1);
         }).join(' '));
+        // 框外压暗：外框整幅 + 内框四角多边形（evenodd 挖空）
+        if (dim) {
+          const ring = 'M0 0H' + dispW + 'V' + dispH + 'H0Z M' + pts.map(function (p) {
+            return p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+          }).join(' L') + 'Z';
+          dim.setAttribute('d', ring);
+        }
         handles.forEach(function (h, i) {
           h.hit.setAttribute('cx', pts[i][0].toFixed(1));
           h.hit.setAttribute('cy', pts[i][1].toFixed(1));
@@ -2873,33 +3188,33 @@ const DocScanPlugin = {
           rafId = 0;
           if (disposed) return;
           try {
-            drawPreview();
+            if (mode === 'crop') drawCropView();
+            else drawPreview();
           } catch (e) {
             toastError('预览失败', e);
           }
         });
       }
 
-      // 滤镜缩略图：在 220px 小图上各跑一遍整条链，代价 < 30ms；
-      // 比纯文字直观，也能提前看到「黑白档会不会把字吃糊」。
+      // 滤镜缩略图：在 260px 小图上各跑一遍整条链；比纯文字直观，
+      // 也能提前看到「黑白 / 省墨会不会把字吃糊」。
       function buildThumbs() {
         if (disposed || !src) return;
         try {
-          const small = downscaleImage(src, 220);
+          const small = downscaleImage(src, 260);
           for (let i = 0; i < filterBtns.length; i++) {
             const btn = filterBtns[i];
             const out = renderPage(
               {
                 quad: page.quad,
                 filter: btn.value,
-                shadow: page.shadow,
-                brighten: page.brighten,
+                rotate: page.rotate,
                 watermark: page.watermark,
               },
               small,
               220,
             );
-            btn.img.src = imageDataToUrl(downscaleImage(out, 88), 0.7);
+            btn.img.src = imageDataToUrl(downscaleImage(out, 96), 0.7);
           }
         } catch (_) {
           // 缩略图失败不影响主流程：留着上一版
@@ -2942,18 +3257,110 @@ const DocScanPlugin = {
 
       function clearWatermark() {
         page.watermark = { on: false, color: null };
+        picking = false;
         updateWatermark();
         schedulePreview(PREVIEW_DEBOUNCE);
         refreshThumbs();
+        refreshThumbLater(page);
       }
 
       function togglePicking() {
         picking = !picking;
+        // 取色必须在滤镜预览上看原色：从别的工具页点「取色」先切回滤镜
+        if (picking && mode !== 'filter') setMode('filter');
         updateWatermark();
         schedulePreview(0);
       }
 
+      function renderPagesPanel() {
+        pagesPanel.replaceChildren();
+        const list = K.el('div', { class: 'ds-page-list' });
+        state.pages.forEach(function (p, i) {
+          const thumbImg = K.el('img', { class: 'ds-page-thumb', alt: '', src: p.thumb || '' });
+          const title = K.el('div', { class: 'ds-page-title', text: '第 ' + (i + 1) + ' 页' + (p.id === page.id ? ' · 当前' : '') });
+          const desc = K.el('div', {
+            class: 'ds-page-desc',
+            text: filterLabel(p.filter) + ((p.rotate || 0) ? ' · ' + p.rotate + '°' : '') + ' · ' + p.width + '×' + p.height,
+          });
+          const main = K.el('div', { class: 'ds-page-main', role: p.id === page.id ? null : 'button', tabindex: p.id === page.id ? null : '0' }, [
+            thumbImg,
+            K.el('div', { class: 'ds-page-info' }, [title, desc]),
+          ]);
+          if (p.id !== page.id) {
+            main.addEventListener('click', function () { switchTo(p); });
+          }
+          const upBtn = K.el('button', {
+            type: 'button',
+            class: 'ds-page-act',
+            'aria-label': '上移第 ' + (i + 1) + ' 页',
+            text: '↑',
+            disabled: i === 0,
+            onClick: function () {
+              if (i <= 0) return;
+              state.pages[i] = state.pages[i - 1];
+              state.pages[i - 1] = p;
+              renderHome();
+              renderPagesPanel();
+              updateTopbar();
+            },
+          });
+          const downBtn = K.el('button', {
+            type: 'button',
+            class: 'ds-page-act',
+            'aria-label': '下移第 ' + (i + 1) + ' 页',
+            text: '↓',
+            disabled: i === state.pages.length - 1,
+            onClick: function () {
+              if (i >= state.pages.length - 1) return;
+              state.pages[i] = state.pages[i + 1];
+              state.pages[i + 1] = p;
+              renderHome();
+              renderPagesPanel();
+              updateTopbar();
+            },
+          });
+          const rotBtn = K.el('button', {
+            type: 'button',
+            class: 'ds-page-act',
+            'aria-label': '旋转第 ' + (i + 1) + ' 页',
+            onClick: function () { rotatePage(p, 90); },
+          }, K.icon('refresh', 15));
+          const delBtn = K.el('button', {
+            type: 'button',
+            class: 'ds-page-act ds-page-act--danger',
+            'aria-label': '删除第 ' + (i + 1) + ' 页',
+            onClick: function () {
+              if (p.id === page.id) deleteThis();
+              else removeOther(p);
+            },
+          }, K.icon('trash', 15));
+          list.appendChild(K.el('div', { class: 'ds-page-row' + (p.id === page.id ? ' ds-page-row--active' : '') }, [
+            main,
+            K.el('div', { class: 'ds-page-acts' }, [upBtn, downBtn, rotBtn, delBtn]),
+          ]));
+        });
+        pagesPanel.appendChild(list);
+      }
+
+      function setMode(next) {
+        if (next) mode = next;
+        for (let i = 0; i < toolBtns.length; i++) {
+          toolBtns[i].node.classList.toggle('active', toolBtns[i].mode === mode);
+        }
+        canvasBox.classList.toggle('ds-crop-mode', mode === 'crop');
+        const panels = { crop: cropPanel, filter: filterPanel, rotate: rotatePanel, pages: pagesPanel };
+        panelBox.replaceChildren(panels[mode] || filterPanel);
+        if (mode === 'pages') renderPagesPanel();
+        updateHint();
+        updateTip();
+        if (src) {
+          if (mode === 'crop') drawCropView();
+          else schedulePreview(0);
+        }
+      }
+
       svg.addEventListener('pointerdown', function (e) {
+        if (mode !== 'crop') return;
         const target = e.target;
         const raw = target && target.getAttribute ? target.getAttribute('data-i') : null;
         const i = raw == null ? -1 : Number(raw);
@@ -2964,30 +3371,30 @@ const DocScanPlugin = {
       });
 
       svg.addEventListener('pointermove', function (e) {
-        if (dragIndex < 0) return;
+        if (mode !== 'crop' || dragIndex < 0) return;
         const rect = canvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         const nx = clamp((e.clientX - rect.left) / rect.width, 0, 1);
         const ny = clamp((e.clientY - rect.top) / rect.height, 0, 1);
         page.quad[dragIndex] = [nx, ny];
         paintOverlay();
-        schedulePreview(0);
         if (e.preventDefault) e.preventDefault();
       });
 
       function endDrag() {
         if (dragIndex < 0) return;
         dragIndex = -1;
-        // 松手后回到高分辨率重算一次，同时刷新滤镜缩略图
-        schedulePreview(0);
-        refreshThumbs();
+        // 松手后刷新缩略图与提示；切回滤镜时再按新四角重算预览
         updateTip();
+        updateHint();
+        refreshThumbs();
+        refreshThumbLater(page);
       }
       svg.addEventListener('pointerup', endDrag);
       svg.addEventListener('pointercancel', endDrag);
 
       canvas.addEventListener('click', function (e) {
-        if (!picking || !preview) return;
+        if (!picking || !preview || mode !== 'filter') return;
         try {
           const rect = canvas.getBoundingClientRect();
           if (!rect.width || !rect.height) return;
@@ -3003,19 +3410,22 @@ const DocScanPlugin = {
           updateWatermark();
           schedulePreview(PREVIEW_DEBOUNCE);
           refreshThumbs();
+          refreshThumbLater(page);
           toast('已取色 rgb(' + color.r + ', ' + color.g + ', ' + color.b + ')');
         } catch (err) {
           toastError('取色失败', err);
         }
       });
 
-      updateTip();
+      updateRotateUI();
       updateWatermark();
+      setMode('filter');
       (async function start() {
         try {
           await getSrc();
           if (disposed) return;
-          drawPreview();
+          if (mode === 'crop') drawCropView();
+          else drawPreview();
           buildThumbs();
           updateWatermark();
         } catch (e) {
@@ -3103,6 +3513,9 @@ export {
   pickColorAt,
   removeColorInk,
   brightenPaper,
+  rotateImage,
+  sharpenImage,
+  grayscaleImage,
   applyFilter,
   decodeBase64ToBytes,
   bytesToBase64,

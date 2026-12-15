@@ -1,4 +1,5 @@
-/* 扫描件：首页两列缩略图网格、编辑页画布与四角手柄、滤镜缩略条。
+/* 扫描件：首页两列缩略图网格；编辑页仿 CamScanner —— 画布 + 四角裁剪、
+   横向滤镜缩略条、旋转面板、页面管理面板与底部工具条。
    颜色全部走 --antisit-*，不写死深浅色，夜间模式自动跟随宿主色板。 */
 
 .ds-entry { display: flex; gap: 8px; }
@@ -102,25 +103,9 @@
 .ds-editor {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px calc(28px + env(safe-area-inset-bottom));
+  gap: 10px;
+  padding: 10px 14px calc(22px + env(safe-area-inset-bottom));
 }
-
-.ds-top-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-/* 「用取景框」：只有本页存了拍照时的取景框才出现。au-btn 自带 inline-flex，
-   所以不能靠 [hidden] 藏，得用一个更具体的类把它压掉。 */
-.ds-top-actions .ds-prior-btn {
-  display: none;
-  padding: 0 8px;
-  font-size: 12px;
-}
-
-.ds-top-actions .ds-prior-btn.ds-prior-btn--on { display: inline-flex; }
 
 .ds-canvas-box {
   position: relative;
@@ -141,19 +126,35 @@
   user-select: none;
 }
 
+/* 四角裁剪层只在裁剪工具下显示，其余工具看处理后的预览 */
 .ds-quad {
   position: absolute;
   left: 0;
   top: 0;
   pointer-events: none;
+  display: none;
+}
+
+.ds-canvas-box.ds-crop-mode .ds-quad {
+  display: block;
+  pointer-events: auto;
+}
+
+/* 框外压暗：evenodd 路径，外框是整幅、内框是四角多边形 */
+.ds-quad-dim {
+  fill: rgba(0, 0, 0, .42);
+  stroke: none;
+  fill-rule: evenodd;
+  pointer-events: none;
 }
 
 .ds-quad-line {
-  fill: color-mix(in srgb, var(--antisit-accent) 10%, transparent);
+  fill: color-mix(in srgb, var(--antisit-accent) 6%, transparent);
   stroke: var(--antisit-accent);
-  stroke-width: 1.5;
-  stroke-dasharray: 6 4;
+  stroke-width: 1.8;
+  stroke-dasharray: 7 5;
   vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 /* 手柄分两层：透明的大圆只管接手指，实心小圆负责显示 */
@@ -167,8 +168,9 @@
 .ds-handle {
   fill: var(--antisit-card-solid, #fff);
   stroke: var(--antisit-accent);
-  stroke-width: 2;
+  stroke-width: 2.5;
   pointer-events: none;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .35));
 }
 
 .ds-hint {
@@ -200,14 +202,32 @@
 
 .ds-tip.show { display: block; }
 
-/* ---------- 滤镜条：带真实缩略预览 ---------- */
+/* ---------- 底部面板 ---------- */
 
-.ds-filterbar { display: flex; gap: 8px; }
+.ds-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---------- 滤镜条：横向滚动 + 真实缩略预览 ---------- */
+
+.ds-filterbar {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  margin: 0 -2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.ds-filterbar::-webkit-scrollbar { display: none; }
 
 .ds-filter {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 5px 4px 4px;
+  flex: 0 0 auto;
+  width: 68px;
+  padding: 4px 4px 5px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -216,7 +236,8 @@
   border-radius: var(--antisit-radius-control, 12px);
   background: var(--antisit-card-elevated);
   color: var(--antisit-text-secondary);
-  font-size: 11.5px;
+  font-size: 10.5px;
+  line-height: 1.2;
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
@@ -229,12 +250,13 @@
   border-color: var(--antisit-accent);
   background: var(--antisit-accent-soft, transparent);
   color: var(--antisit-fg);
+  box-shadow: inset 0 0 0 1px var(--antisit-accent);
 }
 
 .ds-filter-thumb {
   display: block;
   width: 100%;
-  height: 56px;
+  height: 58px;
   object-fit: cover;
   border-radius: 8px;
   border: 1px solid var(--antisit-border);
@@ -247,6 +269,180 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 「应用到所有页」：仿 CamScanner 滤镜面板里的整行开关 */
+.ds-applyall {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--antisit-text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ds-applyall-text { flex: 1 1 auto; min-width: 0; }
+
+/* ---------- 裁剪 / 旋转面板的按钮行 ---------- */
+
+.ds-crop-actions,
+.ds-rot-actions {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.ds-crop-actions > *,
+.ds-rot-actions > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 「用取景框」：只有本页存了拍照时的取景框才出现 */
+.ds-crop-actions .ds-prior-btn { display: none; }
+.ds-crop-actions .ds-prior-btn.ds-prior-btn--on { display: inline-flex; }
+
+.ds-rot-label {
+  text-align: center;
+  font-size: 12px;
+  color: var(--antisit-text-muted);
+}
+
+/* ---------- 页面管理面板 ---------- */
+
+.ds-panel--pages {
+  max-height: 42vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ds-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ds-page-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--antisit-border);
+  border-radius: var(--antisit-radius-control, 12px);
+  background: var(--antisit-card-elevated);
+}
+
+.ds-page-row--active {
+  border-color: var(--antisit-accent);
+  background: var(--antisit-accent-soft, transparent);
+}
+
+.ds-page-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ds-page-thumb {
+  width: 42px;
+  height: 54px;
+  flex: 0 0 auto;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--antisit-border);
+  background: var(--antisit-card);
+}
+
+.ds-page-info { min-width: 0; }
+
+.ds-page-title {
+  font-size: 12.5px;
+  color: var(--antisit-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ds-page-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--antisit-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ds-page-acts {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 3px;
+}
+
+.ds-page-act {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--antisit-border);
+  border-radius: 8px;
+  background: var(--antisit-card);
+  color: var(--antisit-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ds-page-act:disabled { opacity: .35; }
+.ds-page-act--danger { color: var(--antisit-danger, #d33); }
+
+/* ---------- 底部工具条：裁剪 / 滤镜 / 旋转 / 页面 ---------- */
+
+.ds-toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--antisit-radius-control, 12px);
+  border: 1px solid var(--antisit-border);
+  background: var(--antisit-card-elevated);
+}
+
+.ds-tool {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 2px 6px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--antisit-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.ds-tool-icon { display: inline-flex; }
+
+.ds-tool.active {
+  background: var(--antisit-accent-soft, transparent);
+  color: var(--antisit-accent);
+  font-weight: 600;
+}
+
+.ds-tool:active { transform: scale(.97); }
 
 /* ---------- 开关与取色 ---------- */
 
