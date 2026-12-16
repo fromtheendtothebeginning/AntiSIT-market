@@ -19,6 +19,9 @@
   padding: calc(10px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom));
 }
 
+.dl-page .dl-school,
+.dl-page .dl-popup { margin: 0; }
+
 /* ---------- 页头 ---------- */
 
 .dl-head {
@@ -27,6 +30,26 @@
   gap: 12px;
   justify-content: space-between;
 }
+
+.dl-head-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+
+.dl-head-link {
+  flex: none;
+  border: 1px solid var(--antisit-border, #e3e3e8);
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--antisit-text-secondary, #55555c);
+  background: transparent;
+  cursor: pointer;
+}
+
+.dl-head-link:active { background: var(--antisit-accent-soft, rgba(59, 130, 246, 0.1)); }
 
 .dl-heading h1,
 .dl-page-head h1 {

@@ -35,6 +35,7 @@ let summaryEl = null;
 let warnEl = null;
 let schoolEl = null;
 let popupEl = null;
+let settingsPage = null;
 let items = [];
 let lastOverdue = '';
 let popupShown = false;
@@ -70,42 +71,38 @@ export default {
             <h1>学习通截止提醒</h1>
             <p id="dl-summary">正在读取…</p>
           </div>
-          <button id="dl-add" class="dl-primary" type="button">＋ 添加</button>
+          <div class="dl-head-actions">
+            <button id="dl-settings" class="dl-head-link" type="button">同步设置</button>
+            <button id="dl-add" class="dl-primary" type="button">＋ 添加</button>
+          </div>
         </header>
         <p id="dl-warn" class="dl-warn hidden"></p>
         <div class="dl-tools">
           <button id="dl-import" type="button">粘贴导入</button>
           <button id="dl-done" type="button">已完成</button>
         </div>
-        <div id="dl-popup" class="dl-popup"></div>
-        <div id="dl-school" class="dl-school"></div>
         <div id="dl-list" class="dl-list"></div>
       </div>`;
 
     summaryEl = rootEl.querySelector('#dl-summary');
     warnEl = rootEl.querySelector('#dl-warn');
     listEl = rootEl.querySelector('#dl-list');
-    schoolEl = rootEl.querySelector('#dl-school');
-    popupEl = rootEl.querySelector('#dl-popup');
     ctx.effect(() => {
       const onAdd = () => openEditor(null);
       const onImport = () => openImport();
       const onDone = () => openCompleted();
+      const onSettings = () => openSettings();
       rootEl.querySelector('#dl-add').addEventListener('click', onAdd);
       rootEl.querySelector('#dl-import').addEventListener('click', onImport);
       rootEl.querySelector('#dl-done').addEventListener('click', onDone);
+      rootEl.querySelector('#dl-settings').addEventListener('click', onSettings);
       listEl.addEventListener('click', onListClick);
-      schoolEl.addEventListener('click', onSchoolClick);
-      schoolEl.addEventListener('change', onSchoolChange);
-      popupEl.addEventListener('click', onPopupClick);
       return () => {
-        schoolEl.removeEventListener('change', onSchoolChange);
         rootEl.querySelector('#dl-add').removeEventListener('click', onAdd);
         rootEl.querySelector('#dl-import').removeEventListener('click', onImport);
         rootEl.querySelector('#dl-done').removeEventListener('click', onDone);
+        rootEl.querySelector('#dl-settings').removeEventListener('click', onSettings);
         listEl.removeEventListener('click', onListClick);
-        schoolEl.removeEventListener('click', onSchoolClick);
-        popupEl.removeEventListener('click', onPopupClick);
       };
     });
 
@@ -141,8 +138,6 @@ export default {
       startBackgroundTimer();
     }
     renderList();
-    renderPopup();
-    renderSchool();
     await syncNotifications();
     if (!ctx.ui.headless) maybePopup();
     if (chaoxing.hasCookie && Date.now() - (chaoxing.lastSync || 0) > 10 * 60 * 1000) {
@@ -359,6 +354,40 @@ function renderPopup() {
       <button class="dl-link" type="button" data-popup="toggle">${chaoxing.popup ? '关闭' : '开启'}</button>
       <span class="dl-hint">到点用系统横幅弹出；首次开启会申请权限，可在拓展「权限」里关闭。</span>
     </div>`;
+}
+
+function openSettings() {
+  if (settingsPage) return;
+  const page = ctx.ui.push({
+    onPop: () => {
+      if (settingsPage === page) {
+        settingsPage = null;
+        schoolEl = null;
+        popupEl = null;
+      }
+      renderList();
+    },
+  });
+  settingsPage = page;
+  page.root.innerHTML = `
+    <div class="dl-page">
+      <header class="dl-page-head">
+        <button class="dl-back" type="button" data-close aria-label="返回">‹</button>
+        <h1>同步设置</h1>
+      </header>
+      <div class="dl-form">
+        <div id="dl-school" class="dl-school"></div>
+        <div id="dl-popup" class="dl-popup"></div>
+      </div>
+    </div>`;
+  schoolEl = page.root.querySelector('#dl-school');
+  popupEl = page.root.querySelector('#dl-popup');
+  page.root.querySelector('[data-close]').addEventListener('click', () => page.close());
+  schoolEl.addEventListener('click', onSchoolClick);
+  schoolEl.addEventListener('change', onSchoolChange);
+  popupEl.addEventListener('click', onPopupClick);
+  renderSchool();
+  renderPopup();
 }
 
 async function togglePopup() {
