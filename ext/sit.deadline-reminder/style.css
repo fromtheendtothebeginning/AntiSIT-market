@@ -442,6 +442,16 @@
   background: color-mix(in srgb, var(--antisit-success, #16a34a) 12%, transparent);
 }
 
+.dl-empty-mark.is-warn {
+  color: var(--antisit-danger, #dc2626);
+  background: color-mix(in srgb, var(--antisit-danger, #dc2626) 12%, transparent);
+}
+
+.dl-empty-mark.is-muted {
+  color: var(--antisit-text-secondary, #6b6b72);
+  background: var(--antisit-card-solid, #f0f0f3);
+}
+
 .dl-empty p { margin: 4px 0; font-size: 14px; }
 
 /* ---------- 子页面 / 表单 ---------- */

@@ -41,6 +41,7 @@ let lastOverdue = '';
 let popupShown = false;
 let ticker = null;
 let scheduledKeys = [];
+let notifyWarn = '';
 let chaoxing = {
   hasCookie: false,
   syncing: false,
@@ -140,12 +141,14 @@ export default {
     renderList();
     await syncNotifications();
     if (!ctx.ui.headless) maybePopup();
-    if (chaoxing.hasCookie && Date.now() - (chaoxing.lastSync || 0) > 10 * 60 * 1000) {
-      if (ctx.ui.headless) {
-        await syncChaoxing();
-      } else {
-        syncChaoxing();
-      }
+    // 可见页每次进入都检查一次同步：后台无页面刷新可能刚写过 lastSync，
+    // 不能再被 10 分钟节流挡住而显示旧的「全部完成」。headless 仍按间隔节流。
+    const autoSync = chaoxing.hasCookie && (ctx.ui.headless
+      ? Date.now() - (chaoxing.lastSync || 0) > 10 * 60 * 1000
+      : true);
+    if (autoSync) {
+      if (ctx.ui.headless) await syncChaoxing();
+      else syncChaoxing();
     }
   },
 };
@@ -764,29 +767,34 @@ async function syncChaoxing() {
   chaoxing.error = '';
   chaoxing.step = '读取课程…';
   renderSchool();
+  renderStatus();
   try {
     const result = await fetchChaoxingDeadlines(cookie.trim(), (step) => {
       chaoxing.step = step;
       renderSchool();
     });
-    mergeSynced(result.items, result.skippedIds);
-    chaoxing.lastSync = Date.now();
-    await ctx.storage.set('chaoxing.lastSync', chaoxing.lastSync);
-    if (result.errors.length) {
+    mergeSynced(result.items, result.preserveIds, result.preserveExams);
+    const partial = result.errors.length > 0;
+    if (partial) {
       chaoxing.error = '部分课程没同步成功：'
         + result.errors.slice(0, 2)
           .map((e) => (e.course ? e.course + '：' : '') + e.message).join('；');
+    } else {
+      chaoxing.lastSync = Date.now();
+      await ctx.storage.set('chaoxing.lastSync', chaoxing.lastSync);
     }
     await persist();
     renderList();
     await syncNotifications();
-    if (!result.errors.length) {
+    if (!partial) {
       if (result.listOnly) {
         toast('已读取 ' + chaoxing.courses.length + ' 门课程，勾选后点同步');
       } else {
         const scope = result.skipped ? '（跳过 ' + result.skipped + ' 门课程）' : '';
         toast('已同步 ' + result.items.length + ' 条' + scope);
       }
+    } else {
+      toast('部分同步失败：' + chaoxing.error);
     }
   } catch (e) {
     chaoxing.error = errText(e);
@@ -795,6 +803,7 @@ async function syncChaoxing() {
     chaoxing.syncing = false;
     chaoxing.step = '';
     renderSchool();
+    renderStatus();
   }
 }
 
@@ -823,30 +832,45 @@ async function fetchChaoxingDeadlines(cookie, onStep) {
   const errors = [];
   onStep('读取课程…');
   const courses = parseCourseList(await get(CX_COURSE_URL));
+  // 解析出空课程列表时不能直接拿空结果去清旧条目：可能是接口临时异常或页面结构变了。
+  if (!courses.length
+      && (chaoxing.courses.length
+        || items.some((it) => it.source === 'chaoxing' && !it.done))) {
+    throw new Error('课程列表为空，已保留上次同步结果');
+  }
   // 课程列表就是这次同步的产物：先落盘，后面哪一步失败都不影响下次选课。
   await rememberCourses(courses);
   const listOnly = chaoxing.courseMode === 'white'
     && !chaoxing.courseSel.length
     && chaoxing.courses.length > 0;
   const { chosen, skipped } = selectCourses(courses, chaoxing.courseMode, chaoxing.courseSel);
+  const preserveIds = new Set(skipped.map((course) => course.id));
 
   for (let i = 0; i < chosen.length; i += 1) {
     const course = chosen[i];
     onStep('作业 ' + (i + 1) + '/' + chosen.length + '：' + course.name);
     try {
-      found.push(...(await fetchCourseHomework(course, get)));
+      const result = await fetchCourseHomework(course, get);
+      if (result.incomplete) {
+        preserveIds.add(course.id);
+        errors.push({ course: course.name, message: '部分作业未能读取截止时间，已保留旧条目' });
+      }
+      found.push(...result.items);
     } catch (e) {
       if (/登录已失效/.test(errText(e))) throw e;
+      preserveIds.add(course.id);
       errors.push({ course: course.name, message: errText(e) });
     }
     await sleep(150);
   }
 
   onStep('考试…');
+  let preserveExams = false;
   try {
     found.push(...(await fetchExams(get)));
   } catch (e) {
     if (/登录已失效/.test(errText(e))) throw e;
+    preserveExams = true;
     errors.push({ course: '考试', message: errText(e) });
   }
 
@@ -857,7 +881,8 @@ async function fetchChaoxingDeadlines(cookie, onStep) {
     items: sorted,
     errors,
     skipped: skipped.length,
-    skippedIds: skipped.map((course) => course.id),
+    preserveIds: [...preserveIds],
+    preserveExams,
     listOnly,
   };
 }
@@ -881,7 +906,9 @@ async function fetchCourseHomework(course, get) {
     + '&ismooc2=1&v=2');
   const hidden = hiddenInputs(middle);
   const workEnc = (hidden.workEnc || '').trim();
-  if (!workEnc) return [];
+  const prefix = 'cx-w-' + course.id + '-';
+  const hadOld = items.some((it) => it.source === 'chaoxing' && !it.done && it.id.startsWith(prefix));
+  if (!workEnc) return { items: [], incomplete: hadOld };
 
   const params = new URLSearchParams({
     courseId: course.id,
@@ -900,11 +927,17 @@ async function fetchCourseHomework(course, get) {
   }
 
   const out = [];
-  for (const row of parseWorkList(html)) {
+  let incomplete = false;
+  const rows = parseWorkList(html);
+  if (!rows.length && hadOld) incomplete = true;
+  for (const row of rows) {
     if (!isWorkPending(row.status)) continue;
     try {
       const due = parseWorkDeadline(await get(row.url));
-      if (!due) continue;
+      if (!due) {
+        incomplete = true;
+        continue;
+      }
       const workId = paramOf(row.url, 'workId') || hash(row.url);
       out.push({
         id: 'cx-w-' + course.id + '-' + workId,
@@ -917,10 +950,11 @@ async function fetchCourseHomework(course, get) {
       });
     } catch (e) {
       if (/登录已失效/.test(errText(e))) throw e;
+      incomplete = true;
     }
     await sleep(120);
   }
-  return out;
+  return { items: out, incomplete };
 }
 
 async function fetchExams(get) {
@@ -1193,7 +1227,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function mergeSynced(list, skippedIds) {
+function mergeSynced(list, preservedCourseIds, preserveExams) {
   const byId = new Map(items.map((it) => [it.id, it]));
   const seen = new Set();
   for (const raw of list) {
@@ -1227,13 +1261,14 @@ function mergeSynced(list, skippedIds) {
     items.push(item);
     byId.set(id, item);
   }
-  // 本轮按名单跳过的课程：保留上次同步到的条目。否则切一次白名单就会把
-  // 其它课程的条目全删掉（seen 里没有它们并不代表作业没了）。
-  const skipped = new Set((skippedIds || []).map(String));
+  // 本轮按名单跳过、请求失败或详情解析失败的课程都要保留旧条目，
+  // 否则切一次白名单 / 一次网络抖动就会把旧作业全删掉（没看到不等于没了）。
+  const preserved = new Set((preservedCourseIds || []).map(String));
   items = items.filter((it) => {
     if (it.source !== 'chaoxing' || seen.has(it.id) || it.done) return true;
+    if (it.id.startsWith('cx-e-')) return !!preserveExams;
     const match = String(it.id).match(/^cx-w-([^-]+)-/);
-    return !!(match && skipped.has(match[1]));
+    return !!(match && preserved.has(match[1]));
   });
 }
 
@@ -1271,6 +1306,20 @@ function renderList() {
   }
   summaryEl.textContent = summaryText(open, overdue);
   lastOverdue = open.map((it) => (it.due < now ? '1' : '0')).join('');
+  renderWarn();
+}
+
+/** 同步开始 / 结束 / 出错时只更新摘要、空态和警告条，不重画已有列表。 */
+function renderStatus() {
+  if (!listEl) return;
+  const now = Date.now();
+  const open = items.filter((it) => !it.done).sort((a, b) => a.due - b.due);
+  if (summaryEl) summaryEl.textContent = summaryText(open, open.filter((it) => it.due < now));
+  if (!open.length) {
+    listEl.innerHTML = '';
+    listEl.appendChild(emptyEl());
+  }
+  renderWarn();
 }
 
 function sectionEl(title, list, now) {
@@ -1306,14 +1355,49 @@ function rowEl(item, now) {
 function emptyEl() {
   const el = document.createElement('div');
   el.className = 'dl-empty';
-  el.innerHTML = '<div class="dl-empty-mark">✓</div>'
-    + '<p>没有未完成的作业或考试</p>'
-    + '<p class="dl-hint">点右上角「添加」，或从学习通 / 雨课堂复制一段带截止时间的文字来「粘贴导入」。</p>';
+  let mark = '✓';
+  let tone = '';
+  let title = '没有未完成的作业或考试';
+  let hint = '点右上角「添加」，或从学习通 / 雨课堂复制一段带截止时间的文字来「粘贴导入」。';
+  if (chaoxing.syncing) {
+    mark = '…';
+    tone = ' is-muted';
+    title = '正在同步学习通…';
+    hint = '正在读取课程、作业与考试，请稍候。';
+  } else if (chaoxing.error) {
+    mark = '!';
+    tone = ' is-warn';
+    title = '学习通同步失败';
+    hint = '已有条目已保留；可到「同步设置」重新同步或查看原因。';
+  } else if (!chaoxing.hasCookie && !items.length) {
+    mark = 'i';
+    tone = ' is-muted';
+    title = '尚未连接学习通';
+    hint = '点右上角「同步设置」登录学习通后，会自动同步作业与考试。';
+  } else if (!chaoxing.lastSync && !items.length) {
+    mark = '…';
+    tone = ' is-muted';
+    title = '尚未同步';
+    hint = '点右上角「同步设置」可登录学习通并手动同步。';
+  }
+  el.innerHTML = '<div class="dl-empty-mark' + tone + '">' + esc(mark) + '</div>'
+    + '<p>' + esc(title) + '</p>'
+    + '<p class="dl-hint">' + esc(hint) + '</p>';
   return el;
 }
 
 function summaryText(open, overdue) {
-  if (!open.length) return '全部完成';
+  if (chaoxing.syncing) {
+    return open.length ? open.length + ' 项未完成 · 正在同步…' : '正在同步…';
+  }
+  if (chaoxing.error) {
+    return open.length ? open.length + ' 项未完成 · 同步失败' : '同步失败';
+  }
+  if (!open.length) {
+    if (!chaoxing.hasCookie) return '尚未连接学习通';
+    if (!chaoxing.lastSync) return '尚未同步';
+    return '全部完成';
+  }
   const parts = [open.length + ' 项未完成'];
   if (overdue.length) parts.push(overdue.length + ' 项已逾期');
   const next = open.find((it) => it.due >= Date.now());
@@ -1688,8 +1772,17 @@ async function syncNotifications() {
 }
 
 function setWarn(text) {
+  notifyWarn = text || '';
+  renderWarn();
+}
+
+function renderWarn() {
   if (!warnEl) return;
-  warnEl.textContent = text || '';
+  const parts = [];
+  if (chaoxing.error) parts.push('学习通同步失败：' + chaoxing.error + '（已有条目已保留）');
+  if (notifyWarn) parts.push(notifyWarn);
+  const text = parts.join(' ');
+  warnEl.textContent = text;
   warnEl.classList.toggle('hidden', !text);
 }
 
